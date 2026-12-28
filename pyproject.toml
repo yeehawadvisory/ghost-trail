@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yeehaw-api-check"
+version = "0.2.2"
+description = "Check guides and example code for retired API instructions"
+requires-python = ">=3.9"
+readme = "README.md"
+authors = [{name="Yeehaw Advisory LLC"}]
+dependencies = []
+
+[project.scripts]
+yeehaw-api-check = "api_check.__main__:main"
+
+[tool.setuptools]
+packages = ["api_check"]

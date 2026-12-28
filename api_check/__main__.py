@@ -1,0 +1,84 @@
+"""Run the offline demo, inspect a local file, or search with Exa."""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .discovery import discover, request_body
+from .rules import RULES, Rule, inspect_document
+
+
+GUIDES = {
+    "exa": "https://exa.ai/docs/agent/quickstart",
+    "slack": "https://docs.slack.dev/messaging/working-with-files/",
+}
+EXAMPLES = {
+    "exa": (
+        "POST https://api.exa.ai/research/v1",
+        "Do not use POST https://api.exa.ai/research/v1",
+        "POST https://api.exa.ai/agent/runs",
+    ),
+    "slack": (
+        "POST https://slack.com/api/files.upload",
+        "POST https://slack.com/api/files.upload is retired.",
+        "POST https://slack.com/api/files.getUploadURLExternal",
+    ),
+}
+
+
+def demo(provider):
+    for example in EXAMPLES[provider]:
+        status = inspect_document(example, rule=RULES[provider])["status"]
+        print(f"{status:<9}{example}")
+    print(f"Guide    {GUIDES[provider]}")
+
+
+def read_rule(path):
+    if path.stat().st_size > 4096:
+        raise ValueError("A local rule must be at most 4096 bytes.")
+    value = json.loads(path.read_text(encoding="utf8"))
+    if not isinstance(value, dict) or not {"host", "path"} <= value.keys() or (
+        value.keys() - {"host", "path", "python_method", "rpc_method"}
+    ):
+        raise ValueError("Expected host and path, plus optional python_method and rpc_method.")
+    return Rule(**value)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check guides for retired API calls.")
+    commands = parser.add_subparsers(dest="action", required=True)
+    show = commands.add_parser("demo", help="Run three offline examples.")
+    check = commands.add_parser("check", help="Read one local UTF-8 file offline.")
+    search = commands.add_parser("discover", help="Preview a search or opt in to Exa Search.")
+    profiles = check.add_mutually_exclusive_group()
+    for group in (show, profiles, search):
+        group.add_argument("--provider", default="exa", choices=sorted(RULES))
+    profiles.add_argument("--rule", type=Path, help="Use a local JSON rule.")
+    check.add_argument("file", type=Path)
+    check.add_argument("--context", action="store_true",
+                       help="Include relative paths and SDK calls in known vendor material.")
+    search.add_argument("--language", default="en", choices=("en", "es"))
+    search.add_argument("--mode", default="lite", choices=("lite", "auto"))
+    search.add_argument("--live", action="store_true",
+                        help="Send one potentially billable search using EXA_API_KEY.")
+    args = parser.parse_args()
+    try:
+        if args.action == "demo":
+            demo(args.provider)
+            return 0
+        if args.action == "check":
+            rule = read_rule(args.rule) if args.rule else RULES[args.provider]
+            result = inspect_document(args.file.read_text(encoding="utf8"), rule=rule,
+                                      provider_context=args.context)
+        else:
+            run = discover if args.live else request_body
+            result = run(args.provider, args.language, args.mode)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    except (ValueError, OSError) as error:
+        print(f"Could not complete {args.action}. {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

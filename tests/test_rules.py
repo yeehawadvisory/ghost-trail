@@ -1,0 +1,83 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from api_check import EXA, SLACK, Rule, inspect_document
+from api_check.__main__ import read_rule
+
+
+def status(text, rule=EXA, context=False):
+    return inspect_document(text, rule=rule, provider_context=context)["status"]
+
+
+class Rules(unittest.TestCase):
+    def test_action(self):
+        self.assertEqual(status("POST https://api.exa.ai/research/v1"), "review")
+        self.assertEqual(status("A schema is sent to https://api.exa.ai/research/v1"), "review")
+
+    def test_current(self):
+        self.assertEqual(status("POST https://api.exa.ai/agent/runs"), "clear")
+        self.assertEqual(status("client.files_upload_v2(file=f)", SLACK, True), "clear")
+
+    def test_different_host(self):
+        for host in ("example.org", "api.exa.ai.example.org", "api.exa.ai@other.org"):
+            self.assertEqual(status("POST https://" + host + "/research/v1", context=True), "clear")
+
+    def test_nested_url(self):
+        self.assertEqual(status("GET https://example.org/?x=https://api.exa.ai/research/v1"), "clear")
+
+    def test_exact_path(self):
+        for suffix in ("2", "/other", "V2"):
+            self.assertEqual(status("POST https://slack.com/api/files.upload" + suffix, SLACK), "clear")
+
+    def test_warning(self):
+        for example in ("Do not use POST /research/v1", "POST /research/v1 is deprecated.",
+                        "Deprecated: POST /research/v1", "No utilices POST /research/v1"):
+            self.assertEqual(status(example, context=True), "history")
+
+    def test_independent_sentences(self):
+        self.assertEqual(status("Another API is deprecated. POST /research/v1", context=True), "review")
+
+    def test_migration_heading(self):
+        call = "curl -F file=@sample.pdf https://slack.com/api/files.upload"
+        body = "Notes. " * 250 + "Deprecated API - files.upload. " + "An example. " * 20
+        self.assertEqual(status(body + call, SLACK), "unclear")
+        self.assertEqual(status(body.replace("files.upload", "another.call") + call, SLACK), "review")
+
+    def test_relative_paths(self):
+        self.assertEqual(status("GET /research/v0/tasks"), "clear")
+        self.assertEqual(status("GET /research/v0/tasks", context=True), "review")
+
+    def test_sdk(self):
+        for call in ("client.files_upload(file=f)", 'api.api_call("files.upload", file=f)'):
+            self.assertEqual(status(call, SLACK), "clear")
+            self.assertEqual(status(call, SLACK, True), "review")
+            self.assertEqual(status("Never use " + call, SLACK, True), "history")
+
+    def test_context(self):
+        self.assertEqual(status("Reference https://api.exa.ai/research/v1"), "unclear")
+
+    def test_matches(self):
+        text = "POST /research/v1 is retired. GET /research/v0/tasks"
+        result = inspect_document(text, provider_context=True)
+        self.assertEqual(result["status"], "review")
+        self.assertEqual(len(result["matches"]), 2)
+
+    def test_private_path_data(self):
+        result = inspect_document("POST https://api.exa.ai/research/v1/private-id?token=secret")
+        self.assertNotIn("private-id", json.dumps(result))
+        self.assertNotIn("secret", json.dumps(result))
+
+    def test_custom_rule(self):
+        rule = Rule("api.example.org", "/v1/*")
+        self.assertEqual(status("GET https://api.example.org/v1/orders", rule), "review")
+        self.assertEqual(status("GET https://api.example.org/v10/orders", rule), "clear")
+
+    def test_reject_malformed_rule(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "rule.json"
+            for value in ("[]", '{"host":"bad@host","path":"/x"}', " " * 5000):
+                path.write_text(value)
+                with self.assertRaises(ValueError):
+                    read_rule(path)
