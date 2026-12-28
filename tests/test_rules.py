@@ -147,6 +147,14 @@ class Rules(unittest.TestCase):
                         f"- Removed endpoint POST {url}", f"Removed the POST {url} endpoint",
                         f"- Removed support for POST {url}", f"**Removed** POST {url}",
                         f"(Removed) Upload a file: POST {url}", f"[ELIMINADO] Subir archivo: POST {url}",
+                        f"_Removed_ POST {url}", f"**Removed:** POST {url}", f"> [REMOVED] POST {url}",
+                        f"### Removed: POST {url}", f"1. (Removed) POST {url}",
+                        f"Removed: curl -F file=@a.pdf {url}",
+                        f"The files.upload API is being removed: POST {url}",
+                        f"This endpoint will be removed: POST {url}",
+                        f"POST {url} and POST https://slack.com/api/other were removed",
+                        f"- `POST {url}`, `GET https://slack.com/api/other`: removed",
+                        f"GET {url}, GET https://slack.com/api/a and POST https://slack.com/api/b (removed)",
                         f"| POST {url} | Eliminado |"):
             with self.subTest(example=example):
                 self.assertEqual(status(example, SLACK), "history")
@@ -154,10 +162,36 @@ class Rules(unittest.TestCase):
                         f"Removed files can be restored with POST {url}",
                         f"After you have removed the quotes, POST {url}",
                         f"Removed the quotes? Good, now POST {url}",
+                        f"Removed post-processing step, then POST {url}",
+                        f"Once the API call is finished and the file is removed, POST {url}",
+                        f"POST {url} and GET https://slack.com/api/other with the BOM removed",
                         "Check that every earlier upload you made has been " * 5 + f"removed the POST {url}",
                         f"POST {url}, then check that the removed file is gone"):
             with self.subTest(example=example):
                 self.assertEqual(status(example, SLACK), "review")
+
+    def test_shared_removal_marker(self):
+        heading = "2.6 GET /preexecutionprocesses and GET /postexecutionprocesses (Removed)"
+        for path in ("/preexecutionprocesses", "/postexecutionprocesses"):
+            result = inspect_document(heading, rule=Rule("tdm.example", path), provider_context=True)
+            self.assertEqual(result["status"], "history")
+            self.assertEqual(result["matches"][0]["cue"], "Removed")
+        notice = ("A bitbucket API that renovate uses is being removed: "
+                  "`GET https://api.bitbucket.org/2.0/repositories?role=contributor&pagelen=100`.")
+        self.assertEqual(status(notice, Rule("api.bitbucket.org", "/2.0/repositories")), "history")
+
+    def test_variable_names_are_not_warnings(self):
+        url = "https://slack.com/api/files.upload"
+        call = f'requests.post("{url}", params=payload, files=my_file)'
+        for name in ("r", "removed_files", "removed", "removed: Response", "removed_ok", "self.removed",
+                     "retired", "deprecated", "let retired", "retired: dict[str, Any]", "obsoleto"):
+            with self.subTest(name=name):
+                self.assertEqual(status(f"{name} = {call}", SLACK), "review")
+        for line in (f"const deprecated = await fetch('{url}')", f"retired=$(curl -s -F file=@a.pdf {url})",
+                     f"removed, err := http.Post(\"{url}\", kind, body)"):
+            with self.subTest(line=line):
+                self.assertEqual(status(line, SLACK), "review")
+        self.assertEqual(status(f"# Deprecated\nremoved_files = {call}", SLACK), "history")
 
     def test_curl_option_values_are_not_targets(self):
         url, other = "https://slack.com/api/files.upload", "https://example.org/"

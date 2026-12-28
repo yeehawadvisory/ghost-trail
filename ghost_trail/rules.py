@@ -52,7 +52,8 @@ HISTORY = re.compile(
     r"previously,? (?:you|we|developers|apps) (?:used|called|sent)|"
     r"^\W*(?:you|we) previously (?:used|called|sent)|"
     r"previously (?:available|supported|called|known as)|(?:was|were) previously (?:the|used)|"
-    r"(?:endpoint|method|api|call|route) (?:is|was|were|(?:has|have) (?:since )?been) removed|"
+    r"(?:endpoints?|methods?|apis?(?! (?:keys?|tokens?))|calls?|routes?)\b(?:(?!\band\b)[^.,;:\n]){0,40}?"
+    r"\b(?:is|are|was|were|will be|(?:is|are) being|(?:has|have) (?:since )?been) removed|"
     # Spanish
     r"obsolet[oa]s?|deprecad[oa]s?|en desuso|retirad[oa]s?|(?:des|dis)continuad[oa]s?|"
     r"ya no (?:funcionan?|existen?|est[áa]n? disponibles?|se admiten?|es compatible|son compatibles)|"
@@ -61,14 +62,29 @@ HISTORY = re.compile(
     r"(?:endpoint|método|api|llamada|ruta) (?:fue|ha sido|está) eliminad[oa])\b", re.I
 )
 # A label or changelog entry, such as "[REMOVED] Upload a file" or "Removed support for".
+# The mark must be complete, so an identifier such as removed_files is not a label.
+MARK = r"(?:removed|eliminad[oa])"
 LABEL = re.compile(
-    r"\W*(?:removed(?=\s*[\])|*_:]|\s+(?:the\s+)?(?:support|endpoint|method|api|" + VERBS + r")\b)"
-    r"|eliminad[oa](?=\s*[\])|*_:]))", re.I
+    r"[\s>#+•\d.*-]{0,12}?(?:\[" + MARK + r"\]|\(" + MARK + r"\)"
+    r"|(\*{1,2}|_{1,2})" + MARK + r":?\1"
+    r"|\|\s*" + MARK + r"\s*\|"
+    r"|" + MARK + r":(?!\s*[\w\[\]., |]*=)"
+    r"|removed\s+(?:the\s+)?(?:support|endpoint|method|api|(?-i:" + VERBS + r"))\b)", re.I
 )
-# These describe the matched call only when they come straight after it.
+LABEL_WORD = re.compile(MARK, re.I)
+# Another call in the same list, such as "and GET /other" before a shared "(Removed)".
+ITEM = (r"\s*(?:(?:,|&|\b(?:and|or|y|o)\b)\s*)*[`'\"*]*(?:" + VERBS + r"\s+)?[`'\"*]*"
+        r"(?:https?://[^\s`'\"]+|/[^\s`'\",]+)[`'\"*]*")
+# These describe the matched call only when they come straight after it or its list.
 REMOVED_AFTER = re.compile(
-    r"^[\s`'\"*)(:,|\[–—-]*(?:(?:endpoint|method|api|call)\s+)?"
-    r"(?:(?:is|was|were|(?:has|have) (?:since )?been|fue|ha sido|está)\s+)?(?:removed|eliminad[oa]|se eliminó)\b", re.I
+    r"^[`'\"*)]*(?:" + ITEM + r"){0,8}[\s`'\"*)(:,|\[–—-]*(?P<cue>(?:(?:endpoint|method|api|call)\s+)?"
+    r"(?:(?:is|are|was|were|(?:has|have) (?:since )?been|fue|fueron|ha sido|han sido|está)\s+)?"
+    r"(?:removed|eliminad[oa]s?|se eliminó))\b", re.I
+)
+# The target of an assignment is a name, so "retired = requests.post(" is not a warning.
+ASSIGN = re.compile(
+    r"^\s*(?:(?:const|let|var|export|final|local)\s+)?[\w.\[\]\"']+(?:\s*,\s*[\w.\[\]\"']+)*"
+    r"(?:\s*:[^=\n]*)?\s*(?::=|[|+]?=)\s*(?:\$\(|`)?\s*$"
 )
 WARNING = re.compile(
     r"\b(?:(?:never|do not|don['’]t)\b(?:\s+(?:use|run|call|invoke|send(?: requests?)? to|submit to))?"
@@ -219,6 +235,8 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             # Arguments are data. Look for warnings before the call instead.
             prefix = command[:call.start()]
             left = re.split(r"[;|&\n]|[.?!]\s+", prefix[-110:])[-1]
+            if ASSIGN.match(left):
+                left = ""
             comment = COMMENT.search("\n" + prefix)
         # A label counts only at the true start of a line or sentence.
         pieces = re.split(r"[\n]|[.?!]\s+", before)
@@ -228,7 +246,9 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         if call and comment and not hist:
             hist = HISTORY.search(comment[1]) or AVOID_THIS.search(comment[1])
         if hist:
-            decision, cue = "history", hist.group().strip(" `*[(|-")
+            cue = (LABEL_WORD.search(hist.group()).group() if hist is label
+                   else hist.groupdict().get("cue") or hist.group().strip(" `*"))
+            decision = "history"
         elif verb or call or sdk:
             if banner or (heading and heading.search(
                 text[max(0, match.start()-750):match.start()]
