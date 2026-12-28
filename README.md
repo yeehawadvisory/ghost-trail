@@ -78,4 +78,6 @@ python3 -m unittest discover -s tests
 
 ## License
 
-[MIT](LICENSE) © 2026 Federico Rubiano.
+Created by **Federico Rubiano** · Maintained by **Yeehaw Advisory LLC**
+
+[MIT](LICENSE) © 2026 Yeehaw Advisory LLC.
