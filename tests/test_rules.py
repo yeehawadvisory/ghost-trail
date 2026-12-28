@@ -137,6 +137,53 @@ class Rules(unittest.TestCase):
             with self.subTest(example=example):
                 self.assertEqual(status(example, SLACK), "history")
 
+    def test_removal_labels(self):
+        spotify = Rule("api.spotify.com", "/me/tracks")
+        entry = ("[REMOVED] Remove Tracks for Current User (`DELETE /me/tracks`) – Removes tracks "
+                 "from the user's library.\nUse `DELETE /me/library` instead")
+        self.assertEqual(status(entry, spotify, True), "history")
+        url = "https://slack.com/api/files.upload"
+        for example in (f"| Removed | POST {url} |", f"| POST {url} | Removed |", f"POST {url} [removed]",
+                        f"- Removed endpoint POST {url}", f"Removed the POST {url} endpoint",
+                        f"- Removed support for POST {url}", f"**Removed** POST {url}",
+                        f"(Removed) Upload a file: POST {url}", f"[ELIMINADO] Subir archivo: POST {url}",
+                        f"| POST {url} | Eliminado |"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "history")
+        for example in (f"Removed files stay in the trash. POST {url}",
+                        f"Removed files can be restored with POST {url}",
+                        f"After you have removed the quotes, POST {url}",
+                        f"Removed the quotes? Good, now POST {url}",
+                        "Check that every earlier upload you made has been " * 5 + f"removed the POST {url}",
+                        f"POST {url}, then check that the removed file is gone"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "review")
+
+    def test_curl_option_values_are_not_targets(self):
+        url, other = "https://slack.com/api/files.upload", "https://example.org/"
+        for option in ("-e", "--referer", "-x", "--proxy", "-sSe", "-d", "--data-raw", "-o out --proxy"):
+            with self.subTest(option=option):
+                self.assertEqual(status(f"curl {option} '{url}' {other}", SLACK), "unclear")
+                self.assertEqual(status(f"curl {option} '{other}' {url}", SLACK), "review")
+        for command in ("curl --url", "curl -sSL", "curl -Xdelete", "curl -d a=b -O", "curl --compressed"):
+            with self.subTest(command=command):
+                self.assertEqual(status(f"{command} {url}", SLACK), "review")
+
+    def test_mocks_and_routes_are_not_requests(self):
+        url = "https://slack.com/api/files.upload"
+        for name in ("mock", "m"):
+            block = f"with requests_mock.Mocker() as {name}:\n    {name}.get('{url}', status_code=404)"
+            self.assertEqual(status(block, SLACK), "unclear")
+        for call in ("requests_mock.post", "responses.post", "respx.post", "fetchMock.post", "self.mock_api.get"):
+            with self.subTest(call=call):
+                self.assertEqual(status(f"{call}('{url}')", SLACK), "unclear")
+        for route in ("@app.post", "@api.post", "app.post", "self.app.post", "router.post", "server.post"):
+            with self.subTest(route=route):
+                self.assertEqual(status(f"{route}('/api/files.upload')", SLACK, True), "unclear")
+        for call in ("self.session.post", "m.post", "client.post", "with requests.Session() as m:\n    m.post"):
+            with self.subTest(call=call):
+                self.assertEqual(status(f"{call}('{url}')", SLACK), "review")
+
     def test_http_client_calls(self):
         url = "https://api.exa.ai/research/v1"
         for call in (f'requests.post("{url}", json=body)', f'requests.post(\n    "{url}",\n    json=body)',

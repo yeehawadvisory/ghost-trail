@@ -60,16 +60,21 @@ HISTORY = re.compile(
     r"(?:reemplazad|sustituid)[oa]s? por|migrar? desde|"
     r"(?:endpoint|método|api|llamada|ruta) (?:fue|ha sido|está) eliminad[oa])\b", re.I
 )
+# A label or changelog entry, such as "[REMOVED] Upload a file" or "Removed support for".
+LABEL = re.compile(
+    r"\W*(?:removed(?=\s*[\])|*_:]|\s+(?:the\s+)?(?:support|endpoint|method|api|" + VERBS + r")\b)"
+    r"|eliminad[oa](?=\s*[\])|*_:]))", re.I
+)
 # These describe the matched call only when they come straight after it.
 REMOVED_AFTER = re.compile(
-    r"^[\s`'\"*)(:,–—-]*(?:(?:endpoint|method|api|call)\s+)?"
+    r"^[\s`'\"*)(:,|\[–—-]*(?:(?:endpoint|method|api|call)\s+)?"
     r"(?:(?:is|was|were|(?:has|have) (?:since )?been|fue|ha sido|está)\s+)?(?:removed|eliminad[oa]|se eliminó)\b", re.I
 )
 WARNING = re.compile(
     r"\b(?:(?:never|do not|don['’]t)\b(?:\s+(?:use|run|call|invoke|send(?: requests?)? to|submit to))?"
     r"|(?:no|nunca)\s+(?:(?:se\s+)?deb(?:es?|en)\s+)?"
     r"(?:us(?:es?|en|ar)|utilic(?:es?|en)|utilizar|llam(?:es?|en|ar)\s+a)"
-    r"|previously\b[,:]?|(?:removed|eliminad[oa])\b|^\W*(?:removed|eliminad[oa]):)\s*"
+    r"|previously\b[,:]?|(?:removed|eliminad[oa])\b)\s*"
     r"[`'\"*]*\s*(?:" + VERBS + r"\s+)?[`'\"*]*\s*$", re.I
 )
 # A comment on the line above a call, such as "# Do not use this."
@@ -88,14 +93,25 @@ WORD = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;|&<>"'\\])+"""
 CURL = re.compile(
     r"\bcurl(?:[ \t]+-" + WORD + r"(?:[ \t]+(?!-)" + WORD + r")?)*[ \t]+(?:--url=)?[\"']?$", re.S
 )
+# A URL after one of these options is a referrer, proxy or payload, not the request target.
+CURL_VALUE = re.compile(
+    r"[ \t](?:-[aBfgGiIjJkLlMnNOpqRsSvZ0-9#]*[AbcdDeEFHKmoPQrtTuUwxXyYzC]"
+    r"|--(?:referer|proxy|preproxy|doh-url|data(?:-\w+)?|json|form(?:-string)?|header|user-agent"
+    r"|cookie|output|user|request))[ \t]+[\"']?$"
+)
 # The URL must be the first argument, or follow the HTTP method in a request() call.
-# Express-style app.post() and router.post() define a route instead of calling one.
 HTTP_CALL = re.compile(
-    r"(?:\b(?:await|new)\s+)*\b(?:(?!(?:app|router)\s*\.)\w+\s*\.\s*(?:\w+\s*\.\s*)*(?:get|post|put|patch|delete)\s*\("
+    r"(?:\b(?:await|new)\s+)*\b(?:\w+\s*\.\s*(?:\w+\s*\.\s*)*(?:get|post|put|patch|delete)\s*\("
     r"|(?:\w+\s*\.\s*)*(?:fetch|axios|urlopen|Request)\s*\("
     r"|(?:\w+\s*\.\s*)*(?:request|NewRequest)\s*\(\s*[\"']" + VERBS + r"[\"']\s*,)"
     r"\s*(?:url\s*=\s*)?[rbf]?[\"'`]$", re.I
 )
+# Mock registrations and route definitions look like requests but send nothing.
+NOT_SENT = re.compile(
+    r"\b(?:\w*mock\w*|responses|respx|httpretty)\s*\."
+    r"|\b(?:app|router|server|fastify)\s*\.\s*\w+\s*\(", re.I
+)
+MOCKER = r"\bMocker\([^)\n]*\)\s+as\s+"
 EXA_IMPORT = r"(?P<imports>^[ \t]*(?:from[ \t]+exa_py[ \t]+import[ \t]+[\w, \t]+|import[ \t]+exa_py\b))"
 ASSIGNMENT = r"^[ \t]*(?P<variable>[a-zA-Z_]\w*)[ \t]*=(?!=)[ \t]*"
 CONSTRUCTOR = re.compile(r"((?:exa_py\.)?(?:Async)?Exa)\s*\(")
@@ -157,6 +173,13 @@ def _mentions(text, rule, context):
             yield match, safe_path, None
 
 
+def _sends_nothing(call, before, context):
+    """Recognize mocks, including "with requests_mock.Mocker() as m", and route decorators."""
+    receiver = re.match(r"\w+", call.group())[0]
+    return bool(NOT_SENT.search(call.group()) or before[:call.start()].endswith("@")
+                or re.search(MOCKER + re.escape(receiver) + r"\b", context))
+
+
 def inspect_document(text, *, rule=EXA, provider_context=False):
     """Provider context also admits relative paths and selected unbound calls."""
     hits = []
@@ -184,8 +207,12 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         command = text[max(0, match.start()-1000):match.start()].replace("\\\n", " ")
         call = CURL.search(command)
         name = "curl"
-        if not call:
+        if call and CURL_VALUE.search(call.group()):
+            call = None
+        elif not call:
             call = HTTP_CALL.search(before)
+            if call and _sends_nothing(call, before, command):
+                call = None
             command = before
             name = "HTTP call"
         if call:
@@ -193,12 +220,15 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             prefix = command[:call.start()]
             left = re.split(r"[;|&\n]|[.?!]\s+", prefix[-110:])[-1]
             comment = COMMENT.search("\n" + prefix)
+        # A label counts only at the true start of a line or sentence.
+        pieces = re.split(r"[\n]|[.?!]\s+", before)
+        label = (len(pieces) > 1 or match.start() <= 240) and LABEL.match(pieces[-1])
         hist = (WARNING.search(left) or HISTORY.search(left) or HISTORY.search(right)
-                or REMOVED_AFTER.search(right))
+                or REMOVED_AFTER.search(right) or label)
         if call and comment and not hist:
             hist = HISTORY.search(comment[1]) or AVOID_THIS.search(comment[1])
         if hist:
-            decision, cue = "history", hist.group().strip(" `*")
+            decision, cue = "history", hist.group().strip(" `*[(|-")
         elif verb or call or sdk:
             if banner or (heading and heading.search(
                 text[max(0, match.start()-750):match.start()]
