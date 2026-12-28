@@ -75,3 +75,7 @@ yeehaw-ghosttrail demo
 ```sh
 python3 -m unittest discover -s tests
 ```
+
+## License
+
+[MIT](LICENSE) © 2026 Federico Rubiano.
