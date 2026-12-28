@@ -49,7 +49,8 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     show = commands.add_parser("demo", help="Run three offline examples.")
     check = commands.add_parser("check", help="Read one local UTF-8 file offline.")
-    search = commands.add_parser("discover", help="Preview a search or opt in to Exa Search.")
+    search = commands.add_parser("discover", allow_abbrev=False,
+                                 help="Preview a search or opt in to Exa Search.")
     profiles = check.add_mutually_exclusive_group()
     for group in (show, profiles, search):
         group.add_argument("--provider", default="exa", choices=sorted(RULES))

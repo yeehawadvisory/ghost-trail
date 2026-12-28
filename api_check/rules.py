@@ -46,8 +46,8 @@ HISTORY = re.compile(
     r"shut (?:down|off)|previously|HTTP\s*410|replaced by|migrate from|used to)\b", re.I
 )
 WARNING = re.compile(
-    r"\b(?:(?:never|do not|don['’]t)\s+(?:use|call|invoke|send(?: requests?)? to|submit to)"
-    r"|no\s+(?:uses|utilices|llames a))\s*"
+    r"\b(?:(?:never|do not|don['’]t)\b(?:\s+(?:use|call|invoke|send(?: requests?)? to|submit to))?"
+    r"|no\s+(?:uses|utilices|llames a|debes usar))\s*"
     r"[`'\"*]*\s*(?:(?:GET|POST|DELETE|PUT|PATCH)\s+)?[`'\"*]*\s*$", re.I
 )
 ACTION = re.compile(
@@ -76,6 +76,7 @@ def _mentions(text, rule, context):
             yield match, rule.path, "api_call " + rule.rpc_method
             continue
         token = re.split(r"[?#]", match.group(), maxsplit=1)[0].rstrip(".,);:]")
+        token = token.removesuffix("**").rstrip(".,);:]")
         if token.startswith("/") and not token.startswith("//"):
             path = token
         else:
@@ -108,7 +109,10 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
     for match, path, sdk in _mentions(text, rule, provider_context):
         before = text[max(0, match.start()-240):match.start()]
         left = re.split(r"[\n]|[.?!]\s+", before[-110:])[-1]
-        right = re.split(r"[\n]|[.?!]\s+", text[match.end():match.end()+90])[0]
+        # A bare URL can absorb the period that ends its sentence.
+        right = "" if match.group().endswith((".", "?", "!")) else re.split(
+            r"[\n]|[.?!]\s+", text[match.end():match.end()+90]
+        )[0]
         hist = WARNING.search(left) or HISTORY.search(left + " " + right)
         verb = ACTION.search(left)
         curl = CURL.search(re.split(r"[;|\n]", before)[-1])

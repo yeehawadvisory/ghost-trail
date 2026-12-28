@@ -39,6 +39,17 @@ class Rules(unittest.TestCase):
     def test_independent_sentences(self):
         self.assertEqual(status("Another API is deprecated. POST /research/v1", context=True), "review")
 
+    def test_warning_before_http_method(self):
+        for warning in ("Never", "Do not", "No debes usar"):
+            self.assertEqual(status(warning + " POST https://api.exa.ai/research/v1"), "history")
+
+    def test_period_after_absolute_url(self):
+        line = "POST https://slack.com/api/files.upload. Another endpoint is deprecated."
+        self.assertEqual(status(line, SLACK), "review")
+
+    def test_bold_markdown_request(self):
+        self.assertEqual(status("**POST https://slack.com/api/files.upload**", SLACK), "review")
+
     def test_migration_heading(self):
         call = "curl -F file=@sample.pdf https://slack.com/api/files.upload"
         body = "Notes. " * 250 + "Deprecated API - files.upload. " + "An example. " * 20

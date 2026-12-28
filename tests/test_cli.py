@@ -3,7 +3,7 @@ import json
 import os
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -42,6 +42,16 @@ class CLI(unittest.TestCase):
         code, preview = run_cli("discover", "--provider", "slack", "--language", "es")
         self.assertEqual(code, 0)
         self.assertIn("Slack", json.loads(preview)["query"])
+
+    def test_live_requires_full_flag(self):
+        with patch("api_check.__main__.discover", return_value={}) as send, redirect_stderr(io.StringIO()):
+            for flag in ("--li", "--liv"):
+                with self.subTest(flag=flag), self.assertRaises(SystemExit) as error:
+                    run_cli("discover", flag)
+                self.assertEqual(error.exception.code, 2)
+            send.assert_not_called()
+            self.assertEqual(run_cli("discover", "--live")[0], 0)
+            send.assert_called_once_with("exa", "en", "lite")
 
     def test_no_key(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
