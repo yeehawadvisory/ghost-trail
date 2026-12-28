@@ -110,6 +110,79 @@ class Rules(unittest.TestCase):
             self.assertEqual(status(prefix + url, SLACK), "unclear")
         self.assertEqual(status("curl --location " + url + "V2", SLACK), "clear")
 
+    def test_working_instructions_are_not_history(self):
+        url = "https://slack.com/api/files.upload"
+        for example in ("This endpoint is used to upload files: POST " + url,
+                        "curl is used to call " + url,
+                        "The token can be used to work with files. POST " + url,
+                        "With the token you previously created, POST " + url,
+                        "POST " + url + " with the quotes removed",
+                        "With the quotes removed, POST " + url,
+                        "With the token you previously used, POST " + url,
+                        "Con las comillas eliminadas, POST " + url):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "review")
+
+    def test_retirement_still_reads_as_history(self):
+        url = "https://slack.com/api/files.upload"
+        for example in ("You used to POST " + url, "POST " + url + " used to work.",
+                        "Previously, POST " + url, "Previously you called " + url,
+                        "POST " + url + " was previously the way to upload.",
+                        "Removed: POST " + url, "Slack removed POST " + url,
+                        "POST " + url + " was removed in 2025.", "POST " + url + " (removed)",
+                        "This method has been removed: POST " + url,
+                        "POST " + url + " has since been removed.",
+                        "We previously sent files with POST " + url,
+                        "The old method used to accept files at " + url):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "history")
+
+    def test_http_client_calls(self):
+        url = "https://api.exa.ai/research/v1"
+        for call in (f'requests.post("{url}", json=body)', f'requests.post(\n    "{url}",\n    json=body)',
+                     f'session.get(url="{url}")', f'requests.request("POST", "{url}")',
+                     f'urllib.request.Request("{url}", data=body)', f"await fetch('{url}', options)",
+                     f"fetch(`{url}`)", f"axios.post('{url}', body)", f'http.NewRequest("POST", "{url}", nil)'):
+            with self.subTest(call=call):
+                self.assertEqual(status(call), "review")
+                self.assertEqual(status("Never use " + call), "history")
+                self.assertEqual(status("# Deprecated\nresult = " + call), "history")
+                self.assertEqual(status("// Do not use this.\n" + call), "history")
+                self.assertEqual(status("# Do not use this token\n" + call), "review")
+        for example in (f'url = "{url}"', f'print("{url}")', f'app.post("{url}", handler)',
+                        f'requests.post(other, "{url}")'):
+            with self.subTest(example=example):
+                self.assertEqual(status(example), "unclear")
+
+    def test_curl_options_in_any_order(self):
+        url = "https://slack.com/api/files.upload"
+        header = '-H "Authorization: Bearer xoxb; token"'
+        for command in ("curl", "curl -s", "curl -d a=b", f"curl {header} -F file=@a.pdf",
+                        f"curl {header} \\\n  -d '{{\"text\": \"Hi. A & B\"}}' \\\n ",
+                        "curl --request PATCH --url", "curl -F title=" + "x" * 400,
+                        "curl -d 'note=deprecated'"):
+            with self.subTest(command=command):
+                self.assertEqual(status(f"{command} '{url}'", SLACK), "review")
+                self.assertEqual(status(f"Never use {command} '{url}'", SLACK), "history")
+        for prefix in ("curl -L is one option, see ", "Read the curl manual at ", "curl -s; "):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(status(prefix + url, SLACK), "unclear")
+
+    def test_spanish_warnings(self):
+        url = "https://slack.com/api/files.upload"
+        for example in (f"POST {url} está obsoleto.", f"POST {url} está en desuso.",
+                        f"POST {url} fue retirado.", f"POST {url} ya no funciona.",
+                        f"POST {url} ya no está disponible.", f"POST {url} dejó de funcionar.",
+                        f"POST {url} fue eliminado.", f"POST {url} se eliminó en 2025.", f"POST {url} fue reemplazado por otro método.",
+                        f"Método deprecado: POST {url}", f"No use POST {url}", f"No utilice POST {url}",
+                        f"Nunca uses POST {url}", f"No se debe usar POST {url}", f"No llame a {url}",
+                        f"# No uses esto.\nrequests.post('{url}')"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "history")
+        for example in (f"Para subir el PDF, envía un POST {url}", f"Otro método está obsoleto. POST {url}"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "review")
+
     def test_incomplete_import_and_line_numbers(self):
         url = "https://api.exa.ai/research/v1"
         text = f"from exa_py import   \nPOST {url}\n\nDo not use POST {url}"

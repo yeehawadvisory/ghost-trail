@@ -41,21 +41,61 @@ RULES = {"exa": EXA, "slack": SLACK}
 # Consume complete URLs first. Never count a path or query on the wrong host.
 URL = r"""(?i:https?://|//)[^\s<>`'"]+"""
 RELATIVE = r"(?<![\w./:-])/[A-Za-z0-9._~{}$*-]+(?:/[A-Za-z0-9._~{}$*-]+)*(?![\w/])"
+VERBS = r"(?:GET|POST|DELETE|PUT|PATCH)"
+# "Used to", "previously" and "removed" also appear in working instructions, such as
+# "is used to upload". Accept them only where they describe a retirement.
 HISTORY = re.compile(
-    r"\b(deprecated|retired|removed|no longer (?:works|supported|available|valid|accessible)|"
-    r"shut (?:down|off)|previously|HTTP\s*410|replaced by|migrate from|used to)\b", re.I
+    r"\b(?:deprecated|retired|no longer (?:works|supported|available|valid|accessible)|"
+    r"shut (?:down|off)|HTTP\s*410|replaced by|migrate from|"
+    r"(?:you|we|they|it|this|that) used to|"
+    r"(?<!be )(?<!is )(?<!are )used to (?:be|exist|accept|work(?!\s+with))|"
+    r"previously,? (?:you|we|developers|apps) (?:used|called|sent)|"
+    r"^\W*(?:you|we) previously (?:used|called|sent)|"
+    r"previously (?:available|supported|called|known as)|(?:was|were) previously (?:the|used)|"
+    r"(?:endpoint|method|api|call|route) (?:is|was|were|(?:has|have) (?:since )?been) removed|"
+    # Spanish
+    r"obsolet[oa]s?|deprecad[oa]s?|en desuso|retirad[oa]s?|(?:des|dis)continuad[oa]s?|"
+    r"ya no (?:funcionan?|existen?|est[áa]n? disponibles?|se admiten?|es compatible|son compatibles)|"
+    r"dej(?:ó|aron) de (?:funcionar|existir|estar disponibles?)|"
+    r"(?:reemplazad|sustituid)[oa]s? por|migrar? desde|"
+    r"(?:endpoint|método|api|llamada|ruta) (?:fue|ha sido|está) eliminad[oa])\b", re.I
+)
+# These describe the matched call only when they come straight after it.
+REMOVED_AFTER = re.compile(
+    r"^[\s`'\"*)(:,–—-]*(?:(?:endpoint|method|api|call)\s+)?"
+    r"(?:(?:is|was|were|(?:has|have) (?:since )?been|fue|ha sido|está)\s+)?(?:removed|eliminad[oa]|se eliminó)\b", re.I
 )
 WARNING = re.compile(
     r"\b(?:(?:never|do not|don['’]t)\b(?:\s+(?:use|run|call|invoke|send(?: requests?)? to|submit to))?"
-    r"|no\s+(?:uses|utilices|llames a|debes usar))\s*"
-    r"[`'\"*]*\s*(?:(?:GET|POST|DELETE|PUT|PATCH)\s+)?[`'\"*]*\s*$", re.I
+    r"|(?:no|nunca)\s+(?:(?:se\s+)?deb(?:es?|en)\s+)?"
+    r"(?:us(?:es?|en|ar)|utilic(?:es?|en)|utilizar|llam(?:es?|en|ar)\s+a)"
+    r"|previously\b[,:]?|(?:removed|eliminad[oa])\b|^\W*(?:removed|eliminad[oa]):)\s*"
+    r"[`'\"*]*\s*(?:" + VERBS + r"\s+)?[`'\"*]*\s*$", re.I
+)
+# A comment on the line above a call, such as "# Do not use this."
+COMMENT = re.compile(r"\n[ \t]*(?:#|//)([^\n]*)\n[^\n]*$")
+AVOID_THIS = re.compile(
+    r"\b(?:(?:never|do not|don['’]t) use (?:this|it)|(?:no|nunca) us(?:es?|en) est[aeo])"
+    r"(?: (?:endpoint|method|call|api|método|llamada))?(?: any ?more)?\s*(?:[.,:;!(—–-]|$)", re.I
 )
 ACTION = re.compile(
     r"(?:\b(?:PUT|GET|POST|DELETE|PATCH)(?:\s+request to|\s+URL)?"
     r"|\b(?:is sent to|send to|call|use|submit to|send a request to|endpoint:))"
     r"[\s`'\":*]*$", re.I
 )
-CURL = re.compile(r"\bcurl\s+-(?:F\b|X\s*POST\b|-form\b|-location\b|L\b)")
+# Read curl options and their values, so the URL must be an argument of the command.
+WORD = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;|&<>"'\\])+"""
+CURL = re.compile(
+    r"\bcurl(?:[ \t]+-" + WORD + r"(?:[ \t]+(?!-)" + WORD + r")?)*[ \t]+(?:--url=)?[\"']?$", re.S
+)
+# The URL must be the first argument, or follow the HTTP method in a request() call.
+# Express-style app.post() and router.post() define a route instead of calling one.
+HTTP_CALL = re.compile(
+    r"(?:\b(?:await|new)\s+)*\b(?:(?!(?:app|router)\s*\.)\w+\s*\.\s*(?:\w+\s*\.\s*)*(?:get|post|put|patch|delete)\s*\("
+    r"|(?:\w+\s*\.\s*)*(?:fetch|axios|urlopen|Request)\s*\("
+    r"|(?:\w+\s*\.\s*)*(?:request|NewRequest)\s*\(\s*[\"']" + VERBS + r"[\"']\s*,)"
+    r"\s*(?:url\s*=\s*)?[rbf]?[\"'`]$", re.I
+)
 EXA_IMPORT = r"(?P<imports>^[ \t]*(?:from[ \t]+exa_py[ \t]+import[ \t]+[\w, \t]+|import[ \t]+exa_py\b))"
 ASSIGNMENT = r"^[ \t]*(?P<variable>[a-zA-Z_]\w*)[ \t]*=(?!=)[ \t]*"
 CONSTRUCTOR = re.compile(r"((?:exa_py\.)?(?:Async)?Exa)\s*\(")
@@ -139,16 +179,27 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         right = "" if match.group().endswith((".", "?", "!")) else re.split(
             r"[\n]|[.?!]\s+", text[match.end():match.end()+90]
         )[0]
-        hist = WARNING.search(left) or HISTORY.search(left + " " + right)
         verb = ACTION.search(left)
-        command = re.split(r"[;|&\n]|[.?!]\s+", before.replace("\\\n", " "))[-1]
-        curl = CURL.search(command)
-        if curl:
-            prefix = command[:curl.start()]
-            hist = hist or WARNING.search(prefix) or HISTORY.search(prefix)
+        # Long headers can put the start of a curl command far from its URL.
+        command = text[max(0, match.start()-1000):match.start()].replace("\\\n", " ")
+        call = CURL.search(command)
+        name = "curl"
+        if not call:
+            call = HTTP_CALL.search(before)
+            command = before
+            name = "HTTP call"
+        if call:
+            # Arguments are data. Look for warnings before the call instead.
+            prefix = command[:call.start()]
+            left = re.split(r"[;|&\n]|[.?!]\s+", prefix[-110:])[-1]
+            comment = COMMENT.search("\n" + prefix)
+        hist = (WARNING.search(left) or HISTORY.search(left) or HISTORY.search(right)
+                or REMOVED_AFTER.search(right))
+        if call and comment and not hist:
+            hist = HISTORY.search(comment[1]) or AVOID_THIS.search(comment[1])
         if hist:
             decision, cue = "history", hist.group().strip(" `*")
-        elif verb or curl or sdk:
+        elif verb or call or sdk:
             if banner or (heading and heading.search(
                 text[max(0, match.start()-750):match.start()]
             )):
@@ -158,7 +209,7 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             else:
                 decision = "review"
                 cue = (sdk if sdk else
-                       verb.group().strip(" `:'\"*") if verb else "curl")
+                       verb.group().strip(" `:'\"*") if verb else name)
         else:
             decision, cue = "unclear", "context missing"
         line += text.count("\n", previous, match.start())
