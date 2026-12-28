@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from api_check import EXA, SLACK, Rule, inspect_document
-from api_check.__main__ import read_rule
+from ghost_trail import EXA, SLACK, Rule, inspect_document
+from ghost_trail.__main__ import read_rule
 
 
 def status(text, rule=EXA, context=False):
@@ -68,6 +68,54 @@ class Rules(unittest.TestCase):
 
     def test_context(self):
         self.assertEqual(status("Reference https://api.exa.ai/research/v1"), "unclear")
+
+    def test_research_client(self):
+        for kind, prefix in (("Exa", ""), ("AsyncExa", "await ")):
+            setup = f"from exa_py import {kind}\nreader = {kind}()\n"
+            call = f"job = {prefix}reader.research.create()"
+            result = inspect_document(setup + call)
+            self.assertEqual(result["status"], "review")
+            hit, = result["matches"]
+            self.assertEqual(hit["line"], 3)
+            self.assertEqual(hit["offset"], len(setup) + call.index("reader"))
+            self.assertEqual(hit["path"], "/research/*")
+            self.assertEqual(status(setup + "Never use reader.research.create()"), "history")
+
+    def test_research_requires_provider_evidence(self):
+        call = "client.research.create()"
+        self.assertEqual(status(call), "clear")
+        self.assertEqual(status("await " + call, context=True), "review")
+        self.assertEqual(status("Do not use " + call, context=True), "history")
+        self.assertEqual(status(call, SLACK, True), "clear")
+        setup = "from exa_py import Exa\nclient = Exa()\n"
+        for example in ("other.research.create()", "other." + call, "client = Other()\n" + call,
+                        "client.agent.runs.create()", "client.research.create_v2()",
+                        "https://example.org/" + call, "client.research.create"):
+            with self.subTest(example=example):
+                self.assertEqual(status(setup + example), "clear")
+        self.assertEqual(status("from other import Exa\nclient = Exa()\n" + call), "clear")
+        self.assertEqual(status("import exa_py\nclient = exa_py.Exa()\n" + call), "review")
+
+    def test_curl_uploads(self):
+        url = "https://slack.com/api/files.upload"
+        for command in ("curl --location", "curl -L", "curl --location --globoff",
+                        "curl " + chr(92) + "\n  -F file=@sample.txt"):
+            example = f"{command} '{url}'"
+            with self.subTest(command=command):
+                self.assertEqual(status(example, SLACK), "review")
+                self.assertEqual(status("Never use " + example, SLACK), "history")
+                self.assertEqual(status("Do not run " + example, SLACK), "history")
+        for prefix in ("curl --location https://example.org; ", "Reference ", "curl --help\n",
+                       "curl -L https://example.org. See ", "curl --location && echo "):
+            self.assertEqual(status(prefix + url, SLACK), "unclear")
+        self.assertEqual(status("curl --location " + url + "V2", SLACK), "clear")
+
+    def test_incomplete_import_and_line_numbers(self):
+        url = "https://api.exa.ai/research/v1"
+        text = f"from exa_py import   \nPOST {url}\n\nDo not use POST {url}"
+        report = inspect_document(text)
+        self.assertEqual([(m["line"], m["decision"]) for m in report["matches"]],
+                         [(2, "review"), (4, "history")])
 
     def test_matches(self):
         text = "POST /research/v1 is retired. GET /research/v0/tasks"

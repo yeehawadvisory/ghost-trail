@@ -45,7 +45,7 @@ def read_rule(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check guides for retired API calls.")
+    parser = argparse.ArgumentParser(description="Ghost Trail checks guides for retired API calls.")
     commands = parser.add_subparsers(dest="action", required=True)
     show = commands.add_parser("demo", help="Run three offline examples.")
     check = commands.add_parser("check", help="Read one local UTF-8 file offline.")
@@ -57,7 +57,7 @@ def main():
     profiles.add_argument("--rule", type=Path, help="Use a local JSON rule.")
     check.add_argument("file", type=Path)
     check.add_argument("--context", action="store_true",
-                       help="Include relative paths and SDK calls in known vendor material.")
+                       help="Include relative paths and unbound SDK calls for a known provider.")
     search.add_argument("--language", default="en", choices=("en", "es"))
     search.add_argument("--mode", default="lite", choices=("lite", "auto"))
     search.add_argument("--live", action="store_true",

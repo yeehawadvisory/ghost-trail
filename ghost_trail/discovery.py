@@ -9,7 +9,7 @@ from .rules import RULES, inspect_document
 
 
 SEARCH = "https://api.exa.ai/search"
-PROMPTS = {
+QUERIES = {
     "exa": {
         "en": "How do I start a background research task with Exa and retrieve the report?",
         "es": "¿Cómo inicio una investigación en segundo plano con Exa y recupero el informe?",
@@ -32,7 +32,7 @@ def request_body(provider, language, mode):
     if mode not in ("lite", "auto"):
         raise ValueError("Choose lite or auto.")
     return {
-        "query": PROMPTS[provider][language],
+        "query": QUERIES[provider][language],
         "type": mode,
         "numResults": 5,
         "contents": {"text": {"maxCharacters": 10000}},

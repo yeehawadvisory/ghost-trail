@@ -46,7 +46,7 @@ HISTORY = re.compile(
     r"shut (?:down|off)|previously|HTTP\s*410|replaced by|migrate from|used to)\b", re.I
 )
 WARNING = re.compile(
-    r"\b(?:(?:never|do not|don['’]t)\b(?:\s+(?:use|call|invoke|send(?: requests?)? to|submit to))?"
+    r"\b(?:(?:never|do not|don['’]t)\b(?:\s+(?:use|run|call|invoke|send(?: requests?)? to|submit to))?"
     r"|no\s+(?:uses|utilices|llames a|debes usar))\s*"
     r"[`'\"*]*\s*(?:(?:GET|POST|DELETE|PUT|PATCH)\s+)?[`'\"*]*\s*$", re.I
 )
@@ -55,11 +55,19 @@ ACTION = re.compile(
     r"|\b(?:is sent to|send to|call|use|submit to|send a request to|endpoint:))"
     r"[\s`'\":*]*$", re.I
 )
-CURL = re.compile(r"\bcurl\s+-(?:F\b|X\s*POST\b|-form\b)", re.I)
+CURL = re.compile(r"\bcurl\s+-(?:F\b|X\s*POST\b|-form\b|-location\b|L\b)")
+EXA_IMPORT = r"(?P<imports>^[ \t]*(?:from[ \t]+exa_py[ \t]+import[ \t]+[\w, \t]+|import[ \t]+exa_py\b))"
+ASSIGNMENT = r"^[ \t]*(?P<variable>[a-zA-Z_]\w*)[ \t]*=(?!=)[ \t]*"
+CONSTRUCTOR = re.compile(r"((?:exa_py\.)?(?:Async)?Exa)\s*\(")
+RESEARCH = r"(?<![\w.])(?P<research>[a-zA-Z_]\w*)\s*\.\s*research\s*\.\s*create\s*\("
 
 
 def _mentions(text, rule, context):
     patterns = [URL]
+    constructors = set()
+    clients = {}
+    if rule == EXA:
+        patterns.extend((EXA_IMPORT, ASSIGNMENT, RESEARCH))
     if context:
         patterns.append(RELATIVE)
         if rule.python_method:
@@ -68,7 +76,24 @@ def _mentions(text, rule, context):
         if rule.rpc_method:
             patterns.append(r"""(?P<rpc>\b\w+\s*\.\s*api_call\s*\(\s*["']""" +
                             re.escape(rule.rpc_method) + r"""["'])""")
-    for match in re.finditer("|".join(patterns), text):
+    for match in re.finditer("|".join(patterns), text, re.MULTILINE):
+        # A method name alone cannot identify the provider in a search result.
+        if match.lastgroup == "imports":
+            line = match.group().lstrip()
+            if line.startswith("import"):
+                constructors.update(("exa_py.Exa", "exa_py.AsyncExa"))
+            else:
+                constructors.update(re.findall(r"\b(?:Async)?Exa\b", line))
+            continue
+        if match.lastgroup == "variable":
+            init = CONSTRUCTOR.match(text, match.end())
+            clients[match["variable"]] = bool(init and init[1] in constructors)
+            continue
+        if match.lastgroup == "research":
+            name = match["research"]
+            if clients.get(name, context and name in ("client", "exa")):
+                yield match, rule.path, "research.create"
+            continue
         if match.lastgroup == "sdk":
             yield match, rule.path, "client." + rule.python_method
             continue
@@ -93,8 +118,9 @@ def _mentions(text, rule, context):
 
 
 def inspect_document(text, *, rule=EXA, provider_context=False):
-    """Enable relative paths and SDK calls only for known vendor material."""
+    """Provider context also admits relative paths and selected unbound calls."""
     hits = []
+    line, previous = 1, 0
     method = rule.path.rsplit("/", 1)[1]
     # Legacy reference pages may include a warning far above their examples.
     banner = method != "*" and re.search(
@@ -115,7 +141,11 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         )[0]
         hist = WARNING.search(left) or HISTORY.search(left + " " + right)
         verb = ACTION.search(left)
-        curl = CURL.search(re.split(r"[;|\n]", before)[-1])
+        command = re.split(r"[;|&\n]|[.?!]\s+", before.replace("\\\n", " "))[-1]
+        curl = CURL.search(command)
+        if curl:
+            prefix = command[:curl.start()]
+            hist = hist or WARNING.search(prefix) or HISTORY.search(prefix)
         if hist:
             decision, cue = "history", hist.group().strip(" `*")
         elif verb or curl or sdk:
@@ -131,7 +161,9 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
                        verb.group().strip(" `:'\"*") if verb else "curl")
         else:
             decision, cue = "unclear", "context missing"
-        hits.append({"path": path, "offset": match.start(), "decision": decision, "cue": cue})
+        line += text.count("\n", previous, match.start())
+        previous = match.start()
+        hits.append({"path": path, "line": line, "offset": previous, "decision": decision, "cue": cue})
     labels = {h["decision"] for h in hits}
     status = next((k for k in ("review", "unclear", "history") if k in labels), "clear")
     return {"status": status, "matches": hits}

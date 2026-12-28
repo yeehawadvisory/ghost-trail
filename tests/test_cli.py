@@ -8,14 +8,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from api_check.__main__ import main
-from api_check.discovery import SEARCH, discover, review_results
+from ghost_trail.__main__ import main
+from ghost_trail.discovery import SEARCH, discover, review_results
 
 
 def run_cli(*args):
     out = io.StringIO()
-    with patch.object(sys, "argv", ["api_check", *args]), redirect_stdout(out):
-        with patch("api_check.discovery.build_opener", side_effect=AssertionError):
+    with patch.object(sys, "argv", ["ghost_trail", *args]), redirect_stdout(out):
+        with patch("ghost_trail.discovery.build_opener", side_effect=AssertionError):
             status = main()
     return status, out.getvalue()
 
@@ -44,7 +44,7 @@ class CLI(unittest.TestCase):
         self.assertIn("Slack", json.loads(preview)["query"])
 
     def test_live_requires_full_flag(self):
-        with patch("api_check.__main__.discover", return_value={}) as send, redirect_stderr(io.StringIO()):
+        with patch("ghost_trail.__main__.discover", return_value={}) as send, redirect_stderr(io.StringIO()):
             for flag in ("--li", "--liv"):
                 with self.subTest(flag=flag), self.assertRaises(SystemExit) as error:
                     run_cli("discover", flag)
@@ -64,7 +64,7 @@ class CLI(unittest.TestCase):
             {"url": "https://example.org/c", "text": "POST https://api.exa.ai/agent/runs"},
         ]
         fake = Mock()
-        data = {"results": results, "costDollars": {"total": 0.004}}
+        data = {"results": results, "costDollars": {"total": 0.0}}
         fake.open.return_value = io.BytesIO(json.dumps(data).encode())
         with patch.dict(os.environ, {"EXA_API_KEY": "unit-test-only"}):
             report = discover("exa", "en", "lite", opener=fake)
@@ -72,7 +72,7 @@ class CLI(unittest.TestCase):
         request = fake.open.call_args.args[0]
         self.assertEqual(request.full_url, SEARCH)
         self.assertEqual(json.loads(request.data)["numResults"], 5)
-        self.assertEqual(report["reported_usd"], 0.004)
+        self.assertEqual(report["reported_usd"], 0.0)
         self.assertEqual([r["status"] for r in report["results"]], ["review", "history", "clear"])
         self.assertEqual(report["results"][0]["url"], "https://example.org/a")
         self.assertNotIn("unit-test-only", json.dumps(report))
@@ -84,6 +84,27 @@ class CLI(unittest.TestCase):
         self.assertEqual([r["rank"] for r in report["results"]], [1, 2, 3, 4])
         self.assertTrue(all(r["status"] == "unavailable" for r in report["results"]))
         self.assertIsNone(report["reported_usd"])
+
+    def test_search_checks_exa_client_identity(self):
+        basic = "from exa_py import Exa\nclient = Exa()\n"
+        async_setup = "from exa_py import AsyncExa\nclient = AsyncExa()\n"
+        call = "client.research.create()"
+        examples = [basic + call, async_setup + "await " + call, basic + "Do not use " + call,
+                    "from other import Other\nclient = Other()\n" + call, "POST /research/v1"]
+        items = [{"url": f"https://example.org/{n}", "text": text}
+                 for n, text in enumerate(examples)]
+        report = review_results({"results": items}, "exa")
+        self.assertEqual([r["status"] for r in report["results"]],
+                         ["review", "review", "history", "clear", "clear"])
+
+    def test_search_checks_slack_uploads(self):
+        url = "https://slack.com/api/files.upload"
+        samples = [f"curl --location '{url}'", f"Never use curl --location '{url}'",
+                   "Use files.getUploadURLExternal instead of the deprecated files.upload."]
+        items = [{"url": f"https://example.org/{n}", "text": text}
+                 for n, text in enumerate(samples)]
+        report = review_results({"results": items}, "slack")
+        self.assertEqual([r["status"] for r in report["results"]], ["review", "history", "clear"])
 
     def test_bad_response(self):
         for data in [None, [], {"results": "invalid"}]:
