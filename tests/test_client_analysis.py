@@ -1,0 +1,95 @@
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import Mock, patch
+
+from ghost_trail import SLACK, inspect_document
+from ghost_trail.discovery import discover, request_body, review_results
+
+PY = ('from exa_py import Exa as Search\n'
+      'def start(c: Search):\n'
+      '    return c.research.create_task(instructions="compare")')
+TS = ('import Exa from "exa-js";\n'
+      'class Reader { constructor(private c: Exa) {}\n'
+      '  run() { return this.c.research.get(id); } }')
+OLD = 'POST https://api.exa.ai/research/v1'
+FENCE = "\x60\x60\x60"
+
+
+class Clients(unittest.TestCase):
+    def test_python_and_offsets(self):
+        doc = "Guía\n" + FENCE + "python\n" + PY + "\n" + FENCE
+        hit, = inspect_document(doc)["matches"]
+        self.assertEqual((hit["decision"], hit["line"], hit["offset"]),
+                         ("review", 5, doc.index("return")))
+        self.assertEqual(hit["cue"], "Exa SDK client")
+        self.assertEqual(inspect_document(doc, rule=SLACK)["status"], "clear")
+
+    def test_fences_are_independent(self):
+        blocks = PY.split("\n", 1)
+        doc = "\n".join([FENCE + "py", blocks[0], FENCE, FENCE + "python", blocks[1], FENCE])
+        self.assertEqual(inspect_document(doc)["status"], "clear")
+        warned = "Do not use this example.\n" + FENCE + "python\n" + PY + "\n" + FENCE
+        self.assertNotEqual(inspect_document(warned)["status"], "review")
+        self.assertEqual(inspect_document(warned + "\n" + OLD)["status"], "review")
+
+    def test_notice_above_direct_request(self):
+        doc = "Do not send this request.\n" + FENCE + "sh\n" + OLD + "\n" + FENCE
+        self.assertEqual(inspect_document(doc)["status"], "history")
+        active = doc.replace("Do not send this request.", "Do not share your password.")
+        self.assertEqual(inspect_document(active)["status"], "review")
+
+    def test_response_comment_must_continue_a_comment(self):
+        for leader in ["//", "#"]:
+            doc = leader + " Example: " + OLD + "\n" + leader + " returns **410** Gone"
+            self.assertEqual(inspect_document(doc)["status"], "history")
+            self.assertEqual(inspect_document(doc.replace("410", "200"))["status"], "review")
+        self.assertEqual(inspect_document(OLD + "\n// returns 410")["status"], "review")
+        self.assertEqual(inspect_document(doc + "\n" + OLD)["status"], "review")
+
+    def test_150k_preview_and_live(self):
+        preview = request_body("exa", "en", "lite")
+        self.assertEqual(preview["contents"]["text"]["maxCharacters"], 150_000)
+        short = {"url": "https://example.org", "text": "# Notes\n" * 6000 + PY}
+        long = {"url": "https://example.org", "text": "a" * 150_000 + "\n" + OLD}
+        opener = Mock()
+        data = json.dumps({"results": [short, long]}).encode()
+        opener.open.return_value = io.BytesIO(data)
+        with patch.dict(os.environ, {"EXA_API_KEY": "unit-test-only"}):
+            report = discover("exa", "en", "lite", opener=opener)
+        opener.open.assert_called_once()
+        self.assertEqual(json.loads(opener.open.call_args.args[0].data), preview)
+        first, second = report["results"]
+        self.assertEqual((first["status"], second["status"]), ("review", "clear"))
+        self.assertNotIn("at_limit", first)
+        self.assertTrue(second["at_limit"])
+
+    def test_compiler_opt_in(self):
+        with patch("subprocess.run", side_effect=AssertionError):
+            inspect_document(TS)
+            inspect_document(TS, rule=SLACK, typescript="unused")
+        with self.assertRaises(ValueError):
+            discover("exa", "en", "lite", typescript="relative/typescript.js")
+
+    def test_compiler_environment_and_timeout(self):
+        with patch("ghost_trail.clients.validate_compiler", return_value=("node", "trusted")), \
+             patch.dict(os.environ, {"EXA_API_KEY": "never-pass-this"}), \
+             patch("subprocess.run", side_effect=subprocess.TimeoutExpired("node", 1)) as start:
+            with self.assertRaisesRegex(ValueError, "JavaScript analysis failed"):
+                inspect_document(TS, typescript="trusted")
+        self.assertNotIn("EXA_API_KEY", start.call_args.kwargs["env"])
+        self.assertNotIn(TS, str(start.call_args.args))
+        self.assertGreater(start.call_args.kwargs["timeout"], 0)
+
+    @unittest.skipUnless(os.environ.get("GHOST_TRAIL_TYPESCRIPT"), "Set GHOST_TRAIL_TYPESCRIPT")
+    def test_typescript_integration(self):
+        compiler = Path(os.environ["GHOST_TRAIL_TYPESCRIPT"])
+        doc = "Manual\n" + FENCE + "ts\n" + TS + "\n" + FENCE
+        hit, = inspect_document(doc, typescript=compiler)["matches"]
+        self.assertEqual((hit["line"], hit["cue"]), (5, "Exa SDK client"))
+        data = {"results": [{"url": "https://example.org", "text": doc}]}
+        result = review_results(data, "exa", typescript=compiler)
+        self.assertEqual(result["results"][0]["status"], "review")

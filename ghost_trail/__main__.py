@@ -4,6 +4,7 @@ import json
 import sys
 from pathlib import Path
 
+from .clients import validate_compiler
 from .discovery import discover, request_body
 from .rules import RULES, Rule, inspect_document
 
@@ -62,18 +63,27 @@ def main():
     search.add_argument("--mode", default="lite", choices=("lite", "auto"))
     search.add_argument("--live", action="store_true",
                         help="Send one potentially billable search using EXA_API_KEY.")
+    for command in (check, search):
+        command.add_argument("--typescript", type=Path, metavar="FILE",
+                             help="Analyze Exa JS/TS clients with a trusted typescript.js file.")
     args = parser.parse_args()
+    compiler = getattr(args, "typescript", None)
+    if compiler and (args.provider != "exa" or getattr(args, "rule", None)):
+        parser.error("--typescript is available for the built-in Exa rule only.")
     try:
         if args.action == "demo":
             demo(args.provider)
             return 0
         if args.action == "check":
+            if compiler:
+                validate_compiler(compiler)
             rule = read_rule(args.rule) if args.rule else RULES[args.provider]
             result = inspect_document(args.file.read_text(encoding="utf8"), rule=rule,
-                                      provider_context=args.context)
+                                      provider_context=args.context, typescript=compiler)
         else:
             run = discover if args.live else request_body
-            result = run(args.provider, args.language, args.mode)
+            opts = {"typescript": compiler} if compiler and args.live else {}
+            result = run(args.provider, args.language, args.mode, **opts)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     except (ValueError, OSError) as error:

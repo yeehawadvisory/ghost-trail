@@ -19,3 +19,6 @@ yeehaw-ghosttrail = "ghost_trail.__main__:main"
 
 [tool.setuptools]
 packages = ["ghost_trail"]
+
+[tool.setuptools.package-data]
+ghost_trail = ["*.cjs"]
