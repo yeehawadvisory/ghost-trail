@@ -21,11 +21,26 @@ class Symbol:
 class Client:
     base: str = ""
     sdk: bool = False
+    streaming: bool = False
+
+
+@dataclass(frozen=True)
+class Settings:
+    module: str
 
 
 @dataclass(frozen=True)
 class Prepared:
     url: str
+
+
+class Route(str):
+    """A route passed to a local function, with its argument's source line."""
+
+    def __new__(cls, value, site):
+        result = super().__new__(cls, value)
+        result.site = site
+        return result
 
 
 @dataclass(eq=False)
@@ -41,7 +56,7 @@ class Instance:
 
 
 RESEARCH, METHOD = object(), object()
-OTHER = object()
+OTHER, NULL = object(), object()
 METHODS = {"create", "create_task", "get", "get_task", "poll_task", "poll_until_finished",
            "list", "list_tasks"}
 VERBS = {"get", "post", "put", "patch", "delete", "request"}
@@ -50,6 +65,7 @@ SDK_TYPES = {"exa_py.Exa", "exa_py.AsyncExa", "exa_py.api.Exa", "exa_py.api.Asyn
 HOST = "https://api.exa.ai"
 ORIGINS = {"base_url", "api_url", "baseURL", "baseUrl", "_base_url", "api_base", "endpoint", "host"}
 LOCAL_CLIENT = re.compile(r"\.+(?:client|api|exa_client)\.ExaClient")
+LOCAL_SETTINGS = re.compile(r"\.+(?:config|settings)\.(?:ExaSettings|ExaConfig|get_exa_config|get_exa_settings)")
 PROVIDER = re.compile(r"\b(?:EXA_API_KEY|exa-research(?:-pro)?|Exa Research API)\b")
 WARNING = re.compile(
     r"\b(?:(?:avoid|do not use|don't use|never use|instead of|stop using)\s+"
@@ -103,13 +119,33 @@ def mocked(node, env):
     target = getattr(node, "func", node)
     name = name_of(target)
     root = env.get(name.partition(".")[0])
-    if name.endswith(".patch") and isinstance(root, Symbol) and root.name in HTTP_MODULES:
+    if name.endswith(".patch") and (isinstance(root, Client) or
+                                    isinstance(root, Symbol) and root.name in HTTP_MODULES):
         return False
     return MOCK.search(name) or (isinstance(root, Symbol) and MOCK.search(root.name))
 
 
 def short_string(value):
     return value if isinstance(value, str) and len(value) <= 4096 else None
+
+
+def argument(value, node):
+    if (isinstance(value, str) and not isinstance(value, Route)
+            and "research/" in value and retired(value, HOST)):
+        return Route(value, node)
+    return value
+
+
+def compose(parts):
+    """Carry a caller's route through a URL prefix, never through a query or payload."""
+    value = short_string("".join(parts))
+    if value is not None:
+        offset = 0
+        for part in parts:
+            if isinstance(part, Route) and re.fullmatch(r"(?:https?://[^/?#]+)?/?", value[:offset], re.I):
+                return Route(value, part.site)
+            offset += len(part)
+    return value
 
 
 class Limit(Exception):
@@ -162,9 +198,15 @@ class Analysis:
         key = name_of(node)
         if not key:
             return
-        if isinstance(node, ast.Attribute) and node.attr in ORIGINS:
+        if isinstance(node, ast.Attribute):
             old = env.get(name_of(node.value))
-            if isinstance(old, Client):
+            if isinstance(old, Instance) and "self." + node.attr in old.attrs:
+                # Bound methods and aliases share the instance's fields.
+                field = "self." + node.attr
+                if old.attrs[field] != value:
+                    old.attrs[field] = None
+                return
+            if node.attr in ORIGINS and isinstance(old, (Client, Settings)):
                 # Mutating a passed client also affects its caller's aliases
                 # and bound methods. Rebinding a local name does not.
                 for scope in [env, *self.callers]:
@@ -175,10 +217,17 @@ class Analysis:
                             scope[alias] = None
         env[key] = value
 
+    def attribute(self, value):
+        if isinstance(value, Function) and value.method and "property" not in value.scope:
+            decorators = value.node.decorator_list
+            if len(decorators) == 1 and name_of(decorators[0]) == "property":
+                return self.invoke(value, [], {})
+        return value
+
     def expr(self, n, env, origin=None):
         self.step()
         if isinstance(n, ast.Constant):
-            return short_string(n.value)
+            return NULL if n.value is None else short_string(n.value)
         if isinstance(n, ast.Name):
             return env.get(n.id)
         if isinstance(n, (ast.Await, ast.FormattedValue, ast.Starred)):
@@ -186,7 +235,7 @@ class Analysis:
         if isinstance(n, ast.Attribute):
             key = name_of(n)
             if key in env:
-                return env[key]
+                return self.attribute(env[key])
             if isinstance(n.value, ast.Name) and n.value.id == "self":
                 return None
             root = self.expr(n.value, env, origin)
@@ -194,10 +243,15 @@ class Analysis:
                 return RESEARCH
             if root == RESEARCH and n.attr in METHODS:
                 return METHOD
-            if isinstance(root, Client) and not root.sdk and n.attr in VERBS:
+            if isinstance(root, Client) and not root.sdk and (
+                    n.attr in VERBS or (root.streaming and n.attr == "stream")):
                 return (root, n.attr)
             if isinstance(root, Instance):
-                return root.attrs.get("self." + n.attr)
+                return self.attribute(root.attrs.get("self." + n.attr))
+            if isinstance(root, Settings) and n.attr in {"base_url", "api_url"}:
+                return HOST
+            if isinstance(root, str) and n.attr in {"rstrip", "lstrip"}:
+                return (root, n.attr)
             if isinstance(root, Symbol):
                 if len(root.name) + len(n.attr) < 512:
                     return Symbol(root.name + "." + n.attr)
@@ -211,20 +265,25 @@ class Analysis:
                 if size > 4096:
                     return None
                 parts.append(part)
-            return "".join(parts)
+            return compose(parts)
         if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
             left, right = self.expr(n.left, env, origin), self.expr(n.right, env, origin)
             if isinstance(left, str) and isinstance(right, str):
-                return short_string(left + right)
+                return compose((left, right))
             return None
         if isinstance(n, ast.BoolOp):
             # Support optional settings with a default and skip unreachable operands.
+            unknown = False
             for value in n.values:
                 result = self.expr(value, env, origin)
+                if result is NULL and isinstance(n.op, ast.Or):
+                    continue
                 if isinstance(n.op, ast.Or) and result and not isinstance(result, Symbol):
-                    return result if isinstance(result, str) else None
+                    return result if isinstance(result, str) and not unknown else None
                 if isinstance(value, ast.Constant) and bool(value.value) == isinstance(n.op, ast.Or):
                     return result
+                if result is None or isinstance(result, Symbol):
+                    unknown = True
             return None
         if isinstance(n, ast.NamedExpr):
             value = self.expr(n.value, env, origin)
@@ -274,29 +333,37 @@ class Analysis:
             self.hit(n, "sdk", origin)
             return None
         if isinstance(target, Function):
-            evidence = origin
-            if evidence is None:
-                named = [(k.value, kwargs[k.arg]) for k in n.keywords]
-                for node, val in list(zip(n.args, args)) + named:
-                    if val == METHOD or (isinstance(val, str) and re.match(r"^/?research/", val)):
-                        evidence = node
-                        break
+            # Bind HTTP evidence to each value independently. An adapter can take
+            # several URL arguments, or use one as data and send a fixed target.
+            args = [argument(v, a) for a, v in zip(n.args, args)]
+            kwargs = {k.arg: argument(kwargs[k.arg], k.value) for k in n.keywords}
+            named = [(k.value, kwargs[k.arg]) for k in n.keywords]
+            evidence = origin or next((node for node, val in list(zip(n.args, args)) + named
+                                       if val == METHOD), None)
             self.callers.append(env)
             try:
                 return self.invoke(target, args, kwargs, evidence)
             finally:
                 self.callers.pop()
         if isinstance(target, Instance):
+            # Even a no-argument construction needs its own mutable fields.
+            attrs = self.fork(target.attrs)
+            for key, value in target.attrs.items():
+                if isinstance(value, Function) and value.method:
+                    attrs[key] = Function(value.node, attrs, True)
             init = target.attrs.get("self.__init__")
             if isinstance(init, Function) and (args or kwargs):
-                attrs = self.fork(target.attrs)
-                for key, value in target.attrs.items():
-                    if isinstance(value, Function) and value.method:
-                        attrs[key] = Function(value.node, attrs, True)
                 self.invoke(attrs["self.__init__"], args, kwargs)
-                return Instance(attrs)
-            return target
+            return Instance(attrs)
         symbol = target.name if isinstance(target, Symbol) else ""
+        if name == "str" and name not in env and len(args) == 1 and not kwargs:
+            return short_string(args[0])
+        if isinstance(target, tuple) and isinstance(target[0], str):
+            if args != ["/"] or kwargs:
+                return None
+            source, operation = target
+            text = source.lstrip("/") if operation == "lstrip" else source.rstrip("/")
+            return Route(text, source.site) if isinstance(source, Route) else text
         if symbol in SDK_TYPES or (name in {"Exa", "AsyncExa"} and name not in env
                                    and "api_key" in kwargs):
             if any(not retired("/research/v1", kwargs[k]) for k in ORIGINS & kwargs.keys()):
@@ -312,37 +379,46 @@ class Analysis:
             if any(isinstance(arg, str) and "://" in arg for arg in args):
                 return OTHER
             return Client(HOST)
+        # Trust only a provider-specific default or a matching local factory.
+        # Any explicit setting, untracked unpacking or foreign import is unknown.
+        if self.provider and LOCAL_SETTINGS.fullmatch(symbol) and not args:
+            module, _, factory = symbol.rpartition(".")
+            if not kwargs or (not factory.startswith("get_") and len(n.keywords) == 1
+                              and kwargs.get(None) == Settings(module)):
+                return Settings(module)
+            return OTHER
         if symbol in {"os.getenv", "os.environ.get"} and len(args) >= 2:
             return args[1]
         if (symbol == "urllib.parse.urljoin" and len(args) == 2
                 and all(isinstance(v, str) for v in args)):
             try:
-                return short_string(urljoin(*args))
+                joined = short_string(urljoin(*args))
+                if joined and isinstance(args[1], Route):
+                    return Route(joined, args[1].site)
+                return joined
             except ValueError:
                 return None
         if symbol == "urllib.request.Request":
             return Prepared(args[0] if args else kwargs.get("url"))
         if symbol == "urllib.request.urlopen":
             target_url = args[0] if args else kwargs.get("url")
-            if retired(target_url.url if isinstance(target_url, Prepared) else target_url):
-                self.hit(n, "http", origin)
+            address = target_url.url if isinstance(target_url, Prepared) else target_url
+            if retired(address):
+                self.hit(n, "http", getattr(address, "site", None))
             return None
         executor = name.endswith(".run_in_executor")
         if symbol in {"asyncio.to_thread", "anyio.to_thread.run_sync"} or executor:
             position = int(executor)
             if len(args) > position and args[position] == METHOD:
                 self.hit(n.args[position], "sdk", origin)
-        if isinstance(n.func, ast.Attribute) and n.func.attr == "rstrip" and args == ["/"]:
-            source = self.expr(n.func.value, env, origin)
-            return source.rstrip("/") if isinstance(source, str) else None
         if symbol in {"httpx.Client", "httpx.AsyncClient", "requests.Session", "requests.session",
                       "aiohttp.ClientSession"}:
-            if "transport" in kwargs:
+            if "transport" in kwargs or None in kwargs:
                 return OTHER
-            return Client(kwargs.get("base_url", ""))
-        return self.request(n, target, args, kwargs, origin)
+            return Client(kwargs.get("base_url", ""), streaming=symbol.startswith("httpx."))
+        return self.request(n, target, args, kwargs)
 
-    def request(self, n, target, args, kwargs, origin):
+    def request(self, n, target, args, kwargs):
         """Follow the actual address argument, never a URL inside the payload."""
         name = name_of(n.func).rsplit(".", 1)[-1]
         symbol = target.name if isinstance(target, Symbol) else ""
@@ -351,7 +427,7 @@ class Analysis:
         if isinstance(target, tuple):
             client, verb = target
             base = client.base
-        elif mod not in HTTP_MODULES or verb not in VERBS:
+        elif symbol != "httpx.stream" and (mod not in HTTP_MODULES or verb not in VERBS):
             # An explicit provider and verb can identify a shared HTTP adapter.
             if name in {"request", "request_json", "send_request"} and kwargs.get("provider") == "exa":
                 if any(not retired("/research/v1", kwargs[k]) for k in ORIGINS & kwargs.keys()):
@@ -361,16 +437,16 @@ class Analysis:
                     return OTHER
                 for i, value in enumerate(args[:-1]):
                     if isinstance(value, str) and value.lower() in VERBS and retired(args[i + 1], HOST):
-                        self.hit(n, "http", n.args[i + 1])
+                        self.hit(n, "http", getattr(args[i + 1], "site", n.args[i + 1]))
             if name[:1].isupper():
                 return OTHER
             return None
-        index = int(verb == "request")
+        index = int(verb in {"request", "stream"})
         address = args[index] if len(args) > index else kwargs.get("url")
         if retired(address, base):
             site = (n.args[index] if len(n.args) > index else
                     next(k.value for k in n.keywords if k.arg == "url"))
-            self.hit(n, "http", origin or site)
+            self.hit(n, "http", getattr(address, "site", site))
         return None
 
     def invoke(self, fn, args, kwargs, origin=None):
@@ -378,7 +454,7 @@ class Analysis:
         if fn in self.active or len(self.active) >= 5:
             return None
         self.active.add(fn)
-        self.visited.add(fn)
+        self.visited.add(fn.node)
         local = self.fork(fn.scope)
         sig = fn.node.args
         for arg in (sig.vararg, sig.kwarg):
@@ -393,9 +469,12 @@ class Analysis:
                 value = args[i]
             elif param.arg in kwargs:
                 value = kwargs[param.arg]
+            elif None in kwargs:
+                # An unpacked mapping can replace a parameter's default.
+                value = None
             else:
                 value = self.expr(default_nodes[i], fn.scope)
-            if (value is None and param.annotation and param.arg not in kwargs and
+            if (value is None and param.annotation and param.arg not in kwargs and None not in kwargs and
                     (i >= len(args) or i >= len(params)) and default_nodes[i] is None):
                 tag = self.expr(param.annotation, local)
                 if isinstance(tag, str):
@@ -406,16 +485,36 @@ class Analysis:
         result = self.block(fn.node.body, local, origin)
         if fn.method and fn.node.name == "__init__":
             fn.scope.update({k: v for k, v in local.items() if k.startswith("self.")})
+        elif fn.method and self.callers:
+            # A called setter can invalidate a previously known host or client.
+            for key, old in fn.scope.items():
+                if (key.startswith("self.") and isinstance(old, (str, Client, Settings))
+                        and local.get(key) != old):
+                    fn.scope[key] = None
         self.active.remove(fn)
         return result
 
     def branch(self, n, env, origin):
-        """Merge consistent bindings, including a lazily initialized SDK client."""
+        """Use an explicit None initializer to recognize lazy construction."""
         if isinstance(n.test, ast.Constant):
             return self.block(n.body if n.test.value else n.orelse, env, origin)
+        test = n.test
+        if env.get(name_of(test)) is NULL:
+            return self.block(n.orelse, env, origin)
+        if (isinstance(test, ast.Compare) and len(test.ops) == 1
+                and isinstance(test.ops[0], (ast.Is, ast.IsNot))
+                and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value is None):
+            current = env.get(name_of(test.left))
+            if current is NULL or isinstance(current, (str, Client, Instance, Settings)):
+                selected = (current is NULL) == isinstance(test.ops[0], ast.Is)
+                return self.block(n.body if selected else n.orelse, env, origin)
         left, right = self.fork(env), self.fork(env)
         first = self.block(n.body, left, origin)
         second = self.block(n.orelse, right, origin)
+        # A runtime override can return an unresolved value before a default.
+        if first is None and name_of(test) in env and isinstance(n.body[-1], ast.Return):
+            first = OTHER
         for key in left.keys() | right.keys():
             lhs, rhs = left.get(key), right.get(key)
             if lhs == rhs:
@@ -479,7 +578,10 @@ class Analysis:
                         env[name_of(item.optional_vars)] = value
                 result = self.block(n.body, env, origin) or result
             elif isinstance(n, ast.Return):
-                result = self.expr(n.value, env, origin)
+                value = self.expr(n.value, env, origin)
+                if result is not None and result is not NULL and value != result:
+                    return OTHER
+                result = value
                 break
             elif isinstance(n, ast.Expr):
                 self.expr(n.value, env, origin)
@@ -525,9 +627,11 @@ class Analysis:
             return []
         try:
             self.block(tree.body, init)
-            # Guides often define a function without showing its invocation.
+            # Trace callers before falling back to a method's default instance.
+            # An explicit constructor argument can replace the default host.
+            self.queue.sort(key=lambda fn: fn.method)
             for fn in self.queue:
-                if fn not in self.visited:
+                if fn.node not in self.visited:
                     self.invoke(fn, [], {})
         except Limit:
             pass

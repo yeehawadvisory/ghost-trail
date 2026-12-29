@@ -87,7 +87,9 @@ def run(client: Search):
     return client.research.create_task(instructions="Compare sources")
 ```
 
-Look for line 4 and the clue `Exa SDK client`. For inferred calls, the offset points to the first non-space character of the evidence line. A client name or type can suggest a provider even when runtime settings point elsewhere. Verify the actual host and client before editing a guide.
+Look for line 4 and the clue `Exa SDK client`. For inferred calls, the offset points to the first non-space character of the evidence line. A client name or type can suggest a provider even when runtime settings point elsewhere. If a helper takes a route as an argument, the reported line can point to the caller that supplies it.
+
+Ghost Trail can infer Exa from local Python settings, an imported table of service URLs or a registered HTTP action. It does not open those modules or read runtime settings. Verify the actual host and client before editing a guide.
 
 For deeper JavaScript and TypeScript checks, install Node.js and a trusted copy of the TypeScript compiler. This example keeps the compiler separate from the code you inspect.
 

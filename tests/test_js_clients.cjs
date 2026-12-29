@@ -196,3 +196,82 @@ test("use the JavaScript SDK method set only", () => {
     clear(client + "c.research." + op + "(data)");
   clear("from exa_py import Exa\nservice = Exa()\nservice.research.cancel(id)");
 });
+
+test("REST registration identifies the provider of a specific action list", () => {
+  const setup = 'import { registerHttpProvider as install } from "./network";\n' +
+    'const routes = [{ action: "lookup", method: "GET",\n' +
+    '  url: "/research/v2/jobs" }] as const;\n';
+  const run = 'install({ providerId: "exa", actions: routes });';
+  check(setup + run, "http", 3);
+  check(setup + 'const actions = routes; install({ integrationId: "exa", actions });', "http", 3);
+  clear(
+    setup + 'const exa = routes;',
+    setup + 'install({ providerId:"exa", actions:[] }); install({ providerId:"other", actions:routes });',
+    setup + run.replace('"exa"', '"exa-preview"'),
+    setup + run.replace('actions:', '...options, actions:'),
+    setup + run.replace('actions:', 'baseURL: "https://api.exa.ai.example.org", actions:'),
+    setup + run.replace('actions:', 'origin: host, actions:'),
+    setup.replace("url:", 'host: "other.example", url:') + run,
+    setup.replace("url:", 'path: "/alternate", url:') + run,
+    setup.replace("url:", 'deprecated: true, url:') + run,
+    setup.replace("url:", 'description: "Do not call this endpoint", url:') + run,
+    setup.replace("url:", '// Retired\n  url:') + run,
+    setup.replace('"GET"', 'verb') + run,
+    setup.replace("v2/jobs", "v2/../current") + run,
+    setup.replace("./network", "./mocks/network") + run,
+    setup.replace("registerHttpProvider", "printHttpProvider") + run,
+    setup + 'const copy = routes; copy[0].url = "/live";' + run,
+    setup + 'function preview(install) { ' + run + ' }',
+    setup + '// Do not use this example\n' + run
+  );
+});
+
+test("service base URL imports use the exported binding and exact provider key", () => {
+  const setup = 'import { serviceBaseUrls as services } from "./network";\n' +
+    'const root = services["exa"];\n';
+  const run = 'fetch(root + "/research/v2/jobs")';
+  check(setup + run, "http", 3);
+  check(setup + 'function load(send, url) { return send(url); }\n' +
+    'load(fetch, root + "/research/v2/jobs");', "http", 4);
+  check(setup.replace("serviceBaseUrls", "API_PROVIDER_BASE_URLS") +
+    'function read(opts) { const send = opts.fetchFn ?? fetch;\n' +
+    '  return send(`${root}/research/v2/jobs`); }', "http", 4);
+  clear(
+    setup.replace("serviceBaseUrls", "links") + run,
+    setup.replace("serviceBaseUrls", "serviceBaseUrlsBackup") + run,
+    setup.replace("./network", "./fixtures/network") + run,
+    setup.replace("import", "import type") + run,
+    setup.replace('"exa"', '"exaProxy"') + run,
+    setup + 'const table = services; table.exa = elsewhere; ' + run,
+    setup + 'Object.assign(services, {exa: elsewhere}); ' + run,
+    setup + 'function load(root) { return ' + run + '; }',
+    setup + 'function load(opts) { const request = opts.fetch ?? log; request(root + "/research/v2") }',
+    setup + run.replace('root +', 'root + ".example.org" +'),
+    setup + run.replace("v2/jobs", "v2/%2e%2e/live"),
+    setup + run.replace("v2/jobs", "v2preview"),
+    setup + '// This method is deprecated\n' + run
+  );
+});
+
+test("fetch aliases require a native binding or explicit native fallback", () => {
+  const run = 'send(origin + "/research/v1")';
+  const relay = 'function read(send, url) { return send(url); }\n';
+  const forward = 'read(fetch, origin + "/research/v1");';
+  check(base + 'const send = fetch;\n' + run, "http", 3);
+  check(base + relay + forward, "http", 3);
+  check(base + 'function run(send, note, url) { return send(url); }\n' +
+    'run(fetch, origin + "/research/v1/note",\n  origin + "/research/v1/jobs")', "http", 4);
+  check(base + 'function read(send) {\n  return ' + run + '; }\nread(fetch);', "http", 3);
+  clear(
+    base + relay + forward.replace("fetch", "logger"),
+    base + 'function read(send) { return ' + run + '; }',
+    base + 'function read(options, fetch) { const send = options.fetch ?? fetch; ' + run + '; }',
+    base + 'const send = fallback ?? fetch; ' + run,
+    base + 'function read(opts) { opts.fetch = logger; const send = opts.fetch ?? fetch; ' + run + '; }',
+    base + 'const send = fetch; globalThis.fetch = logger; ' + run,
+    base + 'let send = fetch; send = logger; ' + run,
+    base + 'const send = fetch; send("/research/v1", {baseURL: origin})',
+    base + 'const send = fetch; send(\n// Retired\norigin + "/research/v1");',
+    base + 'const send = fetch; ' + run + ' // Do not use this request'
+  );
+});
