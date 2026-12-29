@@ -31,7 +31,7 @@ class Rule:
     def matches_path(self, candidate):
         if self.path.endswith("/*"):
             return candidate.startswith(self.path[:-1]) and len(candidate) >= len(self.path)
-        return candidate == self.path
+        return candidate.removesuffix("/") == self.path
 
 
 EXA = Rule("api.exa.ai", "/research/*")
@@ -39,8 +39,11 @@ SLACK = Rule("slack.com", "/api/files.upload", "files_upload", "files.upload")
 RULES = {"exa": EXA, "slack": SLACK}
 
 # Consume complete URLs first. Never count a path or query on the wrong host.
-URL = r"""(?i:https?://|//)[^\s<>`'"]+"""
-RELATIVE = r"(?<![\w./:-])/[A-Za-z0-9._~{}$*-]+(?:/[A-Za-z0-9._~{}$*-]+)*(?![\w/])"
+URL = r"""(?i:https?://|//)[^\s<>`'"「」『』《》〈〉【】“”‘’。，、；：！？（）]+"""
+DEFAULT_PORT = {"https:": ":443", "http:": ":80"}
+RELATIVE = (r"(?<![\w./:-])/[A-Za-z0-9._~{}$*-]+(?:/[A-Za-z0-9._~{}$*-]+)*"
+            r"""(?:/(?=$|[\s?#<>`'"\])」』》〉】”’。，、；：！？）]))?(?![\w/])""")
+SENTENCE_BREAK = re.compile(r"[\n。！？]|[.?!]\s+")
 VERBS = r"(?:GET|POST|DELETE|PUT|PATCH)"
 # "Used to", "previously" and "removed" also appear in working instructions, such as
 # "is used to upload". Accept them only where they describe a retirement.
@@ -177,8 +180,10 @@ def _mentions(text, rule, context):
         if token.startswith("/") and not token.startswith("//"):
             path = token
         else:
-            authority, sep, suffix = token.split("//", 1)[1].partition("/")
-            if authority.lower() != rule.host or not sep:
+            scheme, location = token.split("//", 1)
+            authority, sep, suffix = location.partition("/")
+            port = DEFAULT_PORT.get(scheme.lower(), "")
+            if not sep or authority.lower().removesuffix(port) != rule.host:
                 continue
             path = "/" + suffix
         if rule.matches_path(path):
@@ -213,10 +218,10 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
     )
     for match, path, sdk in _mentions(text, rule, provider_context):
         before = text[max(0, match.start()-240):match.start()]
-        left = re.split(r"[\n]|[.?!]\s+", before[-110:])[-1]
+        left = SENTENCE_BREAK.split(before[-110:])[-1].rstrip("「『《〈【“‘（")
         # A bare URL can absorb the period that ends its sentence.
-        right = "" if match.group().endswith((".", "?", "!")) else re.split(
-            r"[\n]|[.?!]\s+", text[match.end():match.end()+90]
+        right = "" if match.group().endswith((".", "?", "!")) else SENTENCE_BREAK.split(
+            text[match.end():match.end()+90]
         )[0]
         verb = ACTION.search(left)
         # Long headers can put the start of a curl command far from its URL.
@@ -234,12 +239,12 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         if call:
             # Arguments are data. Look for warnings before the call instead.
             prefix = command[:call.start()]
-            left = re.split(r"[;|&\n]|[.?!]\s+", prefix[-110:])[-1]
+            left = re.split(r"[;|&\n。！？]|[.?!]\s+", prefix[-110:])[-1]
             if ASSIGN.match(left):
                 left = ""
             comment = COMMENT.search("\n" + prefix)
         # A label counts only at the true start of a line or sentence.
-        pieces = re.split(r"[\n]|[.?!]\s+", before)
+        pieces = SENTENCE_BREAK.split(before)
         label = (len(pieces) > 1 or match.start() <= 240) and LABEL.match(pieces[-1])
         hist = (WARNING.search(left) or HISTORY.search(left) or HISTORY.search(right)
                 or REMOVED_AFTER.search(right) or label)
