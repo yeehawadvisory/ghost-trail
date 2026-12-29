@@ -72,7 +72,7 @@ LABEL = re.compile(
     r"[\s>#+•\d.*-]{0,12}?(?:\[" + MARK + r"\]|\(" + MARK + r"\)"
     r"|(\*{1,2}|_{1,2})" + MARK + r":?\1"
     r"|\|\s*" + MARK + r"\s*\|"
-    r"|" + MARK + r":(?!\s*[\w\[\]., '\"|]*=)"
+    r"|" + MARK + r":(?!\s*[\w\[\]<>., '\"|]*=)"
     r"|removed\s+(?:the\s+)?(?:support|endpoint|method|api|(?-i:" + VERBS + r"))\b)", re.I
 )
 LABEL_WORD = re.compile(MARK, re.I)
@@ -96,7 +96,8 @@ REMOVED_AFTER = re.compile(
 # The target of an assignment is a name, so "retired = requests.post(" is not a warning.
 ASSIGN = re.compile(
     r"^\s*(?:(?:const|let|var|export|final|local)\s+)?[\w.\[\]\"']+(?:\s*,\s*[\w.\[\]\"']+)*"
-    r"(?:\s*:\s*[\"']?[\w.]+(?:\[[\w.\[\], '\"|]+\])?(?:\s*\|\s*[\w.]+)*[\"']?)?"
+    r"(?:\s*:\s*[\"']?[\w.]+(?:\[[\w.\[\], '\"|]+\]|<[\w.<>\[\], '\"|]+>)?"
+    r"(?:\s*\|\s*[\w.]+)*[\"']?)?"
     r"\s*(?::=|[|+]?=)\s*(?:\$\(|`)?\s*$"
 )
 WARNING = re.compile(

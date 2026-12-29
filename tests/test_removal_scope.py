@@ -45,3 +45,10 @@ class RemovalScope(unittest.TestCase):
                      "retired: 'http.Response'", 'removed: dict[str, "Response"]'):
             with self.subTest(name=name):
                 self.assertEqual(inspect_document(f"{name} = {call}", rule=SLACK)["status"], "review")
+
+    def test_typescript_response_types(self):
+        for name in ("deprecated", "obsoleto", "retired", "removed"):
+            for annotation in ("Promise<Response>", "Promise<Result<string, Response>>"):
+                with self.subTest(name=name, annotation=annotation):
+                    text = f'const {name}: {annotation} = fetch("{URL}", opts)'
+                    self.assertEqual(inspect_document(text, rule=SLACK)["status"], "review")
