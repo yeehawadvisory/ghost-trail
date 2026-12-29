@@ -48,6 +48,20 @@ class PythonHttpEvidence(unittest.TestCase):
             send("https://api.exa.ai/research/input")
         """, 3, 4)
 
+    def test_environment_default_does_not_decide_a_guard(self):
+        for getter in ("os.getenv", "os.environ.get"):
+            for default in ('""', 'None'):
+                with self.subTest(getter=getter, default=default):
+                    self.check(f"""
+                        import os
+                        enabled = {getter}("FEATURE", {default})
+                        def stream():
+                            if not enabled:
+                                raise RuntimeError()
+                            root = "https://api.exa.ai"
+                            httpx.get(root + "/research/items")
+                    """, 7)
+
     def test_unknown_predicate_can_select_sdk(self):
         code = textwrap.dedent("""
             from exa_py import Exa

@@ -29,6 +29,10 @@ class Settings:
     module: str
 
 
+class EnvironmentDefault(str):
+    """A possible address, never proof of a runtime condition."""
+
+
 class InferredHost(str):
     """A provider's assumed origin, without a visible URL in the example."""
 
@@ -399,7 +403,7 @@ class Analysis:
                 return Settings(module)
             return OTHER
         if symbol in {"os.getenv", "os.environ.get"} and len(args) >= 2:
-            return args[1]
+            return EnvironmentDefault(args[1]) if isinstance(args[1], str) else None
         if (symbol == "urllib.parse.urljoin" and len(args) == 2
                 and all(isinstance(v, str) for v in args)):
             try:
@@ -518,6 +522,8 @@ class Analysis:
         if isinstance(test, ast.Constant):
             return bool(test.value)
         current = env.get(name_of(test))
+        if isinstance(current, EnvironmentDefault):
+            return None
         if current is NULL:
             return False
         if isinstance(current, (str, Client, Settings)):
@@ -530,6 +536,8 @@ class Analysis:
                 and isinstance(test.comparators[0], ast.Constant)
                 and test.comparators[0].value is None):
             current = env.get(name_of(test.left))
+            if isinstance(current, EnvironmentDefault):
+                return None
             if current is NULL or (isinstance(test.ops[0], (ast.Is, ast.IsNot))
                                    and isinstance(current, (str, Client, Instance, Settings))):
                 return (current is NULL) == isinstance(test.ops[0], (ast.Is, ast.Eq))
