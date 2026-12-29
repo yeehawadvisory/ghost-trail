@@ -48,6 +48,17 @@ class PythonHttpEvidence(unittest.TestCase):
             send("https://api.exa.ai/research/input")
         """, 3, 4)
 
+    def test_unknown_predicate_can_select_sdk(self):
+        code = textwrap.dedent("""
+            from exa_py import Exa
+            def session():
+                ready = IsReady()
+                if not ready:
+                    return Exa(token)
+            session().research.create(topic)
+        """).strip()
+        self.assertEqual(inspect_document(code)["status"], "review")
+
     def test_lazy_sdk_binding(self):
         code = textwrap.dedent("""
             from exa_py import Exa
@@ -266,3 +277,104 @@ class PythonHttpEvidence(unittest.TestCase):
             probe("https://api.exa.ai@other.example/research/run")
             probe("https://api.exa.ai/research/../agent")
         """)
+
+    def test_unpacked_options_retain_defaults_and_annotations(self):
+        for param in ("source: Exa", "source=Exa(key)"):
+            with self.subTest(param=param):
+                code = (f"from exa_py import Exa\ndef start({param}, **options):\n"
+                        "    return source.research.create(**options)\nstart(**values)")
+                self.assertEqual(detect(code), [{"line": 3, "kind": "sdk"}])
+                self.check(code.replace("start(**values)", "start(source=other, **values)"))
+        self.check("""
+            def read(source=httpx.Client(base_url="https://api.exa.ai"), **options):
+                return source.get("/research/items", **options)
+            def save(item, route="/research/items", **options):
+                return requests.put("https://api.exa.ai" + route, json=item, **options)
+            read(**values)
+            save(item, **values)
+        """, 2, 4)
+
+    def test_resolved_string_fallbacks(self):
+        for fallback in ("ORIGIN", "self.DEFAULT", 'f"{ORIGIN}/"', 'os.getenv("BACKUP", ORIGIN)'):
+            with self.subTest(fallback=fallback):
+                self.check(f"""
+                    import os
+                    ORIGIN = "https://api.exa.ai"
+                    class Feed:
+                        DEFAULT = ORIGIN
+                        def read(self):
+                            host = os.environ.get("ORIGIN") or {fallback}
+                            return httpx.Client(base_url=host).get("/research/items")
+                """, 7)
+
+    def test_uncalled_setup_does_not_change_other_examples(self):
+        for update in ("opts.origin = mirror", "opts.move(mirror)"):
+            with self.subTest(update=update):
+                code = textwrap.dedent(f"""
+                    class Options:
+                        origin = "https://api.exa.ai"
+                        def move(self, host):
+                            self.origin = host
+                    opts = Options()
+                    mirror = "https://mirror.example.org"
+                    def switch():
+                        {update}
+                    def read():
+                        requests.get(opts.origin + "/research/items")
+                """)
+                self.check(code, 10)
+                self.check(code + "switch()\nread()")
+
+    def test_alternative_returns_leave_sdk_default_reachable(self):
+        for guard in ("if cached: return cached.session", "if testing: return FakeService()",
+                      "if root: return Exa(key, base_url=root)",
+                      "if service == 'other': return OtherService()"):
+            with self.subTest(guard=guard):
+                code = (f"from exa_py import Exa\ndef select(cached):\n    {guard}\n"
+                        "    return Exa(key)\nselect(value).research.get(task)")
+                self.assertEqual(detect(code), [{"line": 5, "kind": "sdk"}])
+        code = textwrap.dedent("""
+            from exa_py import Exa
+            class Shelf:
+                def __init__(self, source):
+                    self.source = source
+                def select(self):
+                    if self.source: return self.source
+                    return Exa(key)
+                def read(self):
+                    self.select().research.get(task)
+            Shelf(injected).read()
+        """).strip()
+        self.assertEqual(detect(code), [{"line": 9, "kind": "sdk"}])
+        self.check(code.replace("injected", "OtherService()"))
+
+    def test_guarded_http_client_and_string_returns(self):
+        self.check("""
+            def open_feed():
+                if disabled: return None
+                else: return httpx.Client(base_url="https://api.exa.ai")
+            def origin(mirror):
+                if mirror: return mirror.rstrip("/")
+                return "https://api.exa.ai"
+            open_feed().get("/research/items")
+            requests.get(origin(option) + "/research/items")
+            requests.get(origin("https://example.org") + "/research/items")
+        """, 7, 8)
+
+    def test_optional_and_unconditional_host_changes(self):
+        code = textwrap.dedent("""
+            import os
+            class Feed:
+                def __init__(self):
+                    self.origin = "https://api.exa.ai"
+                def configure(self, host):
+                    if host: self.origin = host
+                def read(self):
+                    requests.get(self.origin + "/research/items")
+            feed = Feed()
+            feed.configure(os.getenv("ORIGIN"))
+            feed.read()
+        """)
+        self.check(code, 8)
+        self.check(code.replace("if host: ", ""))
+        self.check(code.replace('os.getenv("ORIGIN")', '"https://example.org"'))

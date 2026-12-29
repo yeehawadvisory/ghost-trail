@@ -319,3 +319,43 @@ test("deletion, helper writes, testing modules and callback reassignment invalid
         setup.replace("./urls", "some-sdk/testing") + run,
         base + 'function run(send, url) { send = logger; send(url) } run(fetch, origin + "/research/v1")');
 });
+
+test("helpers can normalize path parameters and assemble a URL from several arguments", () => {
+  check(base + 'function load(path) { path = path.trim(); return fetch(origin + path); }\n' +
+    'load("/research/v1")', "http", 3);
+  check(base + 'function load(prefix, id) { return fetch(prefix + id); }\n' +
+    'load(origin + "/research/", "v1")', "http", 3);
+  clear(base + 'function load(prefix, id) { return fetch(prefix + id); }\n' +
+    'load(origin + "/research/", "../active")');
+});
+
+test("formatting and model notes next to a URL concern other subjects", () => {
+  const api = base + 'const api = axios.create({baseURL: origin});\n';
+  check(api + 'api.post("/research/v1", // retired models return 400\n  body)', "http", 3);
+  check(api + 'api.post(\n  // removed the trailing slash\n  "/research/v1", body)', "http", 5);
+  clear(api + 'api.post(\n  // This endpoint is retired\n  "/research/v1", body)');
+});
+
+test("a reconfigured HTTP client still sends the explicit destination", () => {
+  const setup = base + 'let request = require("request");\n';
+  const run = 'request({method: "POST", url: origin + "/research/v1"})';
+  check(setup + 'request = request.defaults({json: true});\n' + run, "http", 4);
+  check(setup + 'request = withMetrics(request);\n' + run, "http", 4);
+  clear(setup + 'request = logger;\n' + run);
+});
+
+test("non-HTTP callback counts do not affect a separate HTTP call in the same method", () => {
+  const sample = base + 'class Reader { root = origin; request(path, report) {\n' +
+    'report(path);'.repeat(18) + '\nreturn fetch(this.root + path); }\n' +
+    'read() { return this.request("/research/v1", logger); } }';
+  check(sample, "http", 5);
+  clear(sample.replace("api.exa.ai", "other.example"));
+});
+
+test("direct fetch keeps object targets and conditional error notes", () => {
+  check(base + 'fetch({ url: origin + "/research/tasks" })', "http", 2);
+  check(base + 'fetch(origin + "/research/v1", // HTTP 410 for expired IDs\n  options)', "http", 2);
+  check(base + 'fetch(origin + "/research/v1", // no longer available in compact mode\n  options)', "http", 2);
+  clear(base + 'function load(send, path) { path = elsewhere; send(path); }\n' +
+    'load(fetch, origin + "/research/v1")');
+});

@@ -29,6 +29,10 @@ class Settings:
     module: str
 
 
+class InferredHost(str):
+    """A provider's assumed origin, without a visible URL in the example."""
+
+
 @dataclass(frozen=True)
 class Prepared:
     url: str
@@ -170,6 +174,7 @@ class Analysis:
         self.budget = 120000
         self.queue = []
         self.visited = set()
+        self.changes = None
 
     def step(self):
         self.budget -= 1
@@ -190,6 +195,11 @@ class Analysis:
         if not self.warned(node) and not (evidence and self.warned(evidence)):
             self.hits.add(((evidence or node).lineno, kind))
 
+    def write_field(self, scope, key, value):
+        if self.changes is not None:
+            self.changes.append((scope, key, key in scope, scope.get(key)))
+        scope[key] = value
+
     def assign(self, node, env, value):
         """Invalidate aliases when client configuration changes."""
         if isinstance(node, (ast.List, ast.Tuple)):
@@ -203,7 +213,7 @@ class Analysis:
             old = env.get(name_of(node.value))
             if isinstance(old, Instance):
                 # Bound methods and aliases share the instance's fields.
-                old.attrs["self." + node.attr] = value
+                self.write_field(old.attrs, "self." + node.attr, value)
                 return
             if node.attr in ORIGINS and isinstance(old, (Client, Settings)):
                 # Mutating a passed client also affects its caller's aliases
@@ -248,7 +258,7 @@ class Analysis:
             if isinstance(root, Instance):
                 return self.attribute(root.attrs.get("self." + n.attr))
             if isinstance(root, Settings) and n.attr in {"base_url", "api_url"}:
-                return HOST
+                return InferredHost(HOST)
             if isinstance(root, str) and n.attr in {"rstrip", "lstrip"}:
                 return (root, n.attr)
             if isinstance(root, Symbol):
@@ -278,11 +288,9 @@ class Analysis:
                 if result is NULL and isinstance(n.op, ast.Or):
                     continue
                 if isinstance(n.op, ast.Or) and result and not isinstance(result, Symbol):
-                    # A literal fallback is an observable possible destination.
-                    # Do not substitute inferred settings for an unknown override.
-                    if isinstance(result, str) and (not unknown or isinstance(value, ast.Constant)):
-                        return result
-                    return None
+                    if unknown and isinstance(result, InferredHost):
+                        return None
+                    return result if isinstance(result, str) else None
                 if isinstance(value, ast.Constant) and bool(value.value) == isinstance(n.op, ast.Or):
                     return result
                 if result is None or isinstance(result, Symbol):
@@ -472,23 +480,26 @@ class Analysis:
             positional = i < len(args) and i < len(params)
             supplied = positional or param.arg in kwargs
             value = args[i] if positional else kwargs.get(param.arg)
-            if not supplied and None not in kwargs:
+            if not supplied:
                 value = self.expr(default_nodes[i], fn.scope)
+                # Unpacked options leave defaults and annotations possible, but
+                # do not prove an optional field is uninitialized.
+                if value is NULL and None in kwargs:
+                    value = None
                 if param.annotation and default_nodes[i] is None:
                     tag = self.expr(param.annotation, local)
                     if isinstance(tag, str):
                         tag = local.get(tag)
                     if isinstance(tag, Symbol) and tag.name in SDK_TYPES:
                         value = Client(HOST, sdk=True)
-            elif value is None and default_nodes[i] is not None and (
-                    not supplied or (fn.method and fn.node.name == "__init__")):
-                # Unknown options or a runtime constructor argument leave an
-                # explicit default host possible. A known override takes priority.
+            elif value is None and default_nodes[i] is not None and fn.method and fn.node.name == "__init__":
+                # A runtime argument leaves the default host possible.
                 fallback = self.expr(default_nodes[i], fn.scope)
                 if retired("/research/v1", fallback):
                     value = fallback
             local[param.arg] = value
-        result = self.block(fn.node.body, local, origin)
+        getter = fn.method and any(name_of(d) == "property" for d in fn.node.decorator_list)
+        result = self.block(fn.node.body, local, origin, getter=getter)
         if fn.method and fn.node.name == "__init__":
             fn.scope.update({k: v for k, v in local.items() if k.startswith("self.")})
         elif fn.method and self.callers:
@@ -496,22 +507,24 @@ class Analysis:
             caller = self.callers[-1]
             for key, old in fn.scope.items():
                 if key.startswith("self.") and local.get(key) != old:
-                    fn.scope[key] = local.get(key)
+                    self.write_field(fn.scope, key, local.get(key))
                     if caller.get("self." + fn.node.name) is fn:
                         caller[key] = local.get(key)
         self.active.remove(fn)
         return result
 
-    def branch(self, n, env, origin):
-        """Use an explicit None initializer to recognize lazy construction."""
-        if isinstance(n.test, ast.Constant):
-            return self.block(n.body if n.test.value else n.orelse, env, origin)
-        test = n.test
-        if env.get(name_of(test)) is NULL:
-            return self.block(n.orelse, env, origin)
-        if (isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not)
-                and env.get(name_of(test.operand)) is NULL):
-            return self.block(n.body, env, origin)
+    def condition(self, test, env):
+        """Resolve simple guards before merging the possible branches."""
+        if isinstance(test, ast.Constant):
+            return bool(test.value)
+        current = env.get(name_of(test))
+        if current is NULL:
+            return False
+        if isinstance(current, (str, Client, Settings)):
+            return bool(current)
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            operand = self.condition(test.operand, env)
+            return None if operand is None else not operand
         if (isinstance(test, ast.Compare) and len(test.ops) == 1
                 and isinstance(test.ops[0], (ast.Is, ast.IsNot, ast.Eq, ast.NotEq))
                 and isinstance(test.comparators[0], ast.Constant)
@@ -519,34 +532,34 @@ class Analysis:
             current = env.get(name_of(test.left))
             if current is NULL or (isinstance(test.ops[0], (ast.Is, ast.IsNot))
                                    and isinstance(current, (str, Client, Instance, Settings))):
-                selected = (current is NULL) == isinstance(test.ops[0], (ast.Is, ast.Eq))
-                return self.block(n.body if selected else n.orelse, env, origin)
+                return (current is NULL) == isinstance(test.ops[0], (ast.Is, ast.Eq))
+
+    def branch(self, n, env, origin):
         left, right = self.fork(env), self.fork(env)
         first = self.block(n.body, left, origin)
         second = self.block(n.orelse, right, origin)
-        # A runtime override can return an unresolved value before a default.
-        if (first is None and name_of(test) in env and isinstance(n.body[-1], ast.Return)
-                and not (isinstance(test, ast.Name) and name_of(n.body[-1].value) == test.id)):
-            first = OTHER
         for key in left.keys() | right.keys():
             lhs, rhs = left.get(key), right.get(key)
             if lhs == rhs:
                 env[key] = lhs
+            elif key.startswith("self.") and isinstance(env.get(key), (str, Client)) and (
+                    (lhs is None and rhs == env[key]) or (rhs is None and lhs == env[key])):
+                # An optional runtime update can leave this field unchanged.
+                continue
             elif env.get(key) in (None, NULL) and (
                     (lhs in (None, NULL) and is_sdk(rhs)) or (rhs in (None, NULL) and is_sdk(lhs))):
                 env[key] = lhs if is_sdk(lhs) else rhs
             else:
                 env[key] = None
-        # A guard returning None cannot supply a competing client.
-        if first is NULL and is_sdk(second):
+        if first in (None, NULL, OTHER) and second is not None:
             return second
-        if second is NULL and is_sdk(first):
+        if second in (None, NULL, OTHER) and first is not None:
             return first
         if first and second and first != second:
             return OTHER
         return first or second
 
-    def block(self, body, env, origin=None, owner=False):
+    def block(self, body, env, origin=None, owner=False, getter=False):
         result = None
         for n in body:
             self.step()
@@ -597,10 +610,7 @@ class Analysis:
                         env[name_of(item.optional_vars)] = value
                 result = self.block(n.body, env, origin) or result
             elif isinstance(n, ast.Return):
-                value = self.expr(n.value, env, origin)
-                if result is not None and result is not NULL and value != result:
-                    return OTHER
-                result = value
+                result = self.expr(n.value, env, origin)
                 break
             elif isinstance(n, ast.Expr):
                 self.expr(n.value, env, origin)
@@ -626,7 +636,25 @@ class Analysis:
                     result = self.block(n.orelse, env, origin) or result
                     continue
                 if isinstance(n, ast.If):
-                    result = self.branch(n, env, origin) or result
+                    selected = self.condition(n.test, env)
+                    # A supplied alternate client returned directly is a concrete
+                    # override. Other unknown predicates can still be false.
+                    key = name_of(n.test)
+                    if (selected is None and key and len(n.body) == 1
+                            and isinstance(n.body[0], ast.Return) and name_of(n.body[0].value) == key
+                            and (env.get(key) is OTHER or isinstance(env.get(key), Instance))):
+                        selected = True
+                    if selected is not None:
+                        arm = n.body if selected else n.orelse
+                        value = self.block(arm, env, origin)
+                        if arm and isinstance(arm[-1], (ast.Return, ast.Raise)):
+                            return value
+                        result = value or result
+                    elif getter and name_of(n.test) in env and env[name_of(n.test)] is None:
+                        # An explicit but unresolved property override can mask its default.
+                        return None
+                    else:
+                        result = self.branch(n, env, origin) or result
                     continue
                 first = self.block(n.body, env, origin)
                 second = self.block(n.orelse, env, origin)
@@ -651,7 +679,16 @@ class Analysis:
             self.queue.sort(key=lambda fn: fn.method)
             for fn in self.queue:
                 if fn.node not in self.visited:
+                    # An uncalled example can produce evidence, but its writes
+                    # must not change the starting state of another example.
+                    self.changes = []
                     self.invoke(fn, [], {})
+                    for scope, key, existed, old in reversed(self.changes):
+                        if existed:
+                            scope[key] = old
+                        else:
+                            scope.pop(key, None)
+                    self.changes = None
         except Limit:
             pass
         return [{"line": line, "kind": kind} for line, kind in sorted(self.hits)]
