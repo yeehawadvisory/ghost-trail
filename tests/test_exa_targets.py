@@ -45,6 +45,16 @@ class ExaTargets(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(inspect_document(text)["status"], "clear")
 
+    def test_go_path_without_a_package_in_context(self):
+        call = REQUEST.replace("research/v1", "/research/v1")
+        self.assertEqual(inspect_document(call)["status"], "clear")
+        get = 's.client.newRequest(ctx, http.MethodGet, "/research/v1/tasks", nil)'
+        for source in (call, "package main\n" + call, "package client\nreq, err := " + call,
+                       get, "package other\n" + get):
+            hit, = inspect_document(source, provider_context=True)["matches"]
+            self.assertEqual((hit["decision"], hit["offset"]), ("unclear", source.index("/research")))
+        self.assertEqual(inspect_document(GO + call, provider_context=True)["status"], "review")
+
     def test_axios_requires_matching_client_and_config(self):
         for text in (
             POST,

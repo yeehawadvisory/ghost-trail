@@ -17,6 +17,13 @@ class ExaRuby(unittest.TestCase):
         inline = 'require "exa"\nExa::Client.new(api_key: key).research.create(payload)'
         self.assertEqual(inspect_document(inline)["status"], "review")
 
+    def test_client_scope_across_snippets(self):
+        setup = "```ruby\nrequire 'exa'\nservice = Exa::Client.new()\njobs = service.research\n```\n"
+        for call in ("service.research.get(id)", "jobs.create(query)", "Exa::Client.new().research.create(query)"):
+            with self.subTest(call=call):
+                self.assertEqual(inspect_document(setup + "```ruby\n" + call)["status"], "review")
+                self.assertEqual(inspect_document(setup + "```python\n" + call)["status"], "clear")
+
     def test_factory_may_follow_use(self):
         call = "require 'exa'\nservice.research.get(id)\n"
         for body in ("  Exa::Client.new(api_key: key)", "  @service ||= Exa::Client.new(api_key: key)",

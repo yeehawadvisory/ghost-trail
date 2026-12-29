@@ -264,7 +264,10 @@ RESEARCH = (
 
 
 # Relative paths and imported endpoint names need additional provider evidence.
-GO_PACKAGE = r"^[ \t]*(?P<go_package>package[ \t]+(?P<pkg>\w+)[ \t]*\r?$|```|~~~)"
+EXAMPLE_BOUNDARY = (
+    r"^[ \t]*(?P<boundary>package[ \t]+(?P<pkg>\w+)[ \t]*\r?$|"
+    r"(?:`{3,}|~{3,})[ \t]*(?P<language>[\w+-]*))"
+)
 GO_REQUEST = (
     r'(?<![\w.])(?P<go_request>(?:\w+\.){1,3}newRequest\(\s*\w+\s*,\s*'
     r'http\.Method(?:Get|Post|Delete)\s*,\s*"/?research/v\d+(?:/tasks)?")(?=\s*[,)])'
@@ -363,11 +366,11 @@ def _slack_upload(match, clients, context):
 def _mentions(text, rule, context):
     patterns = [URL]
     constructors = set()
-    research_aliases = set()
+    research_aliases = {}
     clients = {}
     if rule == EXA:
         ruby_search = None
-        patterns.extend((EXA_IMPORT, RUBY_REQUIRE, ASSIGNMENT, GO_PACKAGE, GO_REQUEST,
+        patterns.extend((EXA_IMPORT, RUBY_REQUIRE, ASSIGNMENT, EXAMPLE_BOUNDARY, GO_REQUEST,
                          AXIOS_RESEARCH, RESEARCH, exa_guidance.REFERENCE))
         go_exa = False
         axios_configs = {}
@@ -408,13 +411,25 @@ def _mentions(text, rule, context):
                 if module and not re.search(r"(?m)^[ \t]*def[ \t]+client\b", text):
                     ruby_search = RUBY_SEARCH.search(text, module.end())
             continue
-        if match.lastgroup == "go_package":
+        if match.lastgroup == "boundary":
             go_exa = match["pkg"] == "exa"
             axios_configs.clear()
+            # Ruby setup and use can span snippets, but not a change of language.
+            language = (match["language"] or "").lower()
+            if RUBY_CLIENT in constructors and (match["pkg"] or language not in ("", "ruby", "rb")):
+                constructors.remove(RUBY_CLIENT)
+                clients = {key: val for key, val in clients.items() if val != RUBY_CLIENT}
+                research_aliases = {key: val for key, val in research_aliases.items() if val != RUBY_CLIENT}
+                ruby_search = None
             continue
         if match.lastgroup == "go_request":
             if go_exa and not NOT_SENT.search(match.group()):
                 yield match, rule.path, "newRequest"
+            elif context:
+                # Preserve the literal path when the package cannot identify the client.
+                route = re.compile(RELATIVE).search(text, match.start(), match.end())
+                if route:
+                    yield route, route.group(), None
             continue
         if match.lastgroup == "axios_request":
             if axios_configs.get(match["instance"]) == match["config"]:
@@ -448,9 +463,11 @@ def _mentions(text, rule, context):
             target = match["variable"]
             config = AXIOS_EXA.match(text, match.end())
             axios_configs[target] = config[1] if config else None
-            research_aliases.discard(target)
-            if alias and clients.get(alias["direct"] or alias["cast"]):
-                research_aliases.add(target)
+            research_aliases.pop(target, None)
+            if alias:
+                source = clients.get(alias["direct"] or alias["cast"])
+                if source:
+                    research_aliases[target] = source
             clients[target] = init[1] if init and init[1] in constructors else None
             continue
         if match.lastgroup == "research":
@@ -458,7 +475,7 @@ def _mentions(text, rule, context):
             if match["inline"]:
                 known = match["inline"] if match["inline"] in constructors else None
             elif match["alias"]:
-                known = match["alias"] in research_aliases
+                known = research_aliases.get(match["alias"])
             elif name == "client" and name not in clients and ruby_search and ruby_search.end() <= match.start():
                 known = RUBY_CLIENT
             else:

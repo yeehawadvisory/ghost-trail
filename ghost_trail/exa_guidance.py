@@ -30,9 +30,8 @@ NEGATIVE = re.compile(
 def _provider_nearby(before):
     # Stop a provider heading from spilling into a section on another API.
     headings = list(HEADING.finditer(before))
-    if not headings:
-        return bool(PROVIDER.search(before))
-    if PROVIDER.search(before[headings[-1].end():]):
+    body = before[headings[-1].end():] if headings else before
+    if PROVIDER.search(re.split(r"[.?!]\s+|\n\s*\n", body)[-1]):
         return True
     depth = 7
     for heading in reversed(headings):
@@ -52,4 +51,10 @@ def describes_use(match, *, route=False, qualified=False):
     line = before.rsplit("\n", 1)[-1]
     if not (REQUEST if route else USE).search(line) or NEGATIVE.search(line):
         return False
+    if match.lastgroup == "reference":
+        after = match.string[match.end():match.end()+90]
+        if line.count("~~") % 2 and "~~" in after.split("\n", 1)[0]:
+            return False
+        if re.match(r"[`*' ]*,? (?:which )?(?:was|is|has been) (?:retired|deprecated)\b", after, re.I):
+            return False
     return qualified or _provider_nearby(before)
