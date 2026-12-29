@@ -31,6 +31,51 @@ class Rules(unittest.TestCase):
         for suffix in ("2", "/other", "V2"):
             self.assertEqual(status("POST https://slack.com/api/files.upload" + suffix, SLACK), "clear")
 
+    def test_single_trailing_slash(self):
+        url = "https://slack.com/api/files.upload"
+        for example in (f"POST {url}/", f"curl -F file=@a.pdf {url}/", f"POST {url}/?file=sample"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "review")
+        self.assertEqual(status("POST /api/files.upload/", SLACK, True), "review")
+        for suffix in ("2", "/other", "//", "/%20", "/:id"):
+            for host in ("", "https://slack.com", "https://slack.com:443"):
+                with self.subTest(host=host, suffix=suffix):
+                    self.assertEqual(status(f"POST {host}/api/files.upload{suffix}", SLACK, True), "clear")
+
+    def test_default_ports(self):
+        for prefix in ("https://slack.com:443", "http://slack.com:80", "HTTPS://SLACK.COM:443"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(status(f"POST {prefix}/api/files.upload", SLACK), "review")
+        self.assertEqual(status("POST https://api.exa.ai:443/research/v1"), "review")
+        for prefix in ("http://slack.com:443", "https://slack.com:80", "https://slack.com:8443",
+                       "//slack.com:443", "https://slack.com.example.org", "https://slack.com:443@other.org",
+                       "https://other.org@slack.com:443", "https://other.org/?url=https://slack.com:443"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(status(f"POST {prefix}/api/files.upload", SLACK, True), "clear")
+
+    def test_cjk_url_boundaries(self):
+        url = "https://slack.com/api/files.upload"
+        self.assertEqual(status(f"URLは「{url}」を選択する。", SLACK), "unclear")
+        self.assertEqual(status(f"请求地址为“{url}”，方法为 POST。", SLACK), "unclear")
+        for opening, closing in zip("「『《〈【“‘（", "」』》〉】”’）"):
+            with self.subTest(opening=opening):
+                text = f"POST {opening}{url}{closing}"
+                result = inspect_document(text, rule=SLACK)
+                self.assertEqual(result["status"], "review")
+                self.assertEqual(result["matches"][0]["offset"], text.index(url))
+                self.assertEqual(result["matches"][0]["cue"], "POST")
+                self.assertEqual(status("Do not use " + text, SLACK), "history")
+        for ending in ("。", "，然后", "、", "；", "：", "！", "？", "。Another API is deprecated."):
+            with self.subTest(ending=ending):
+                self.assertEqual(status(f"POST {url}{ending}", SLACK), "review")
+
+    def test_private_path_data_with_port_and_punctuation(self):
+        result = inspect_document("POST 《https://api.exa.ai:443/research/v1/private-id?token=secret》")
+        self.assertEqual(result["status"], "review")
+        self.assertEqual(result["matches"][0]["path"], "/research/*")
+        self.assertNotIn("private-id", json.dumps(result))
+        self.assertNotIn("secret", json.dumps(result))
+
     def test_warning(self):
         for example in ("Do not use POST /research/v1", "POST /research/v1 is deprecated.",
                         "Deprecated: POST /research/v1", "No utilices POST /research/v1"):
