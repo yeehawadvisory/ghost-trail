@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 import re
 
+from . import exa_guidance
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -233,9 +235,19 @@ EXA_IMPORT = (
 CLIENT = r"(?:(?:self|cls|this)\.)?[a-zA-Z_]\w*"
 ASSIGNMENT = (r"^[ \t]*(?:(?:const|let|var)[ \t]+)?(?P<variable>" + CLIENT + r"(?:\.client)?)"
               r"[ \t]*(?::[ \t]*[\w.]+[ \t]*)?=(?!=)[ \t]*")
-EXA_CLASS = r"(?:new Exa|(?:exa_py\.)?(?:Async)?Exa)"
+RUBY_REQUIRE = r"""^[ \t]*(?P<ruby>require[ \t]+(?:'exa'|"exa"))(?=[ \t]*(?:#|\r?$))"""
+RUBY_CLIENT = "Exa::Client.new"
+EXA_CLASS = r"(?:new Exa|(?:exa_py\.)?(?:Async)?Exa|Exa::Client\.new)"
 # Allow a single nested call, such as os.getenv("EXA_API_KEY"), inside a client setup.
 CLIENT_ARGS = r"\((?:[^()\n]|\([^()\n]*\))*\)"
+# Ruby helpers may be defined after their first use. Require a returned client.
+RUBY_FACTORY = re.compile(
+    r"^([ \t]*)def[ \t]+(\w+)(?:\(\))?[ \t]*\r?\n[ \t]*(?:@\w+[ \t]*\|\|=[ \t]*)?"
+    r"(?:(begin)[ \t]*\r?\n(?:[ \t]*\w+[ \t]*=[^\n]{1,240}\r?\n){0,3}[ \t]*)?"
+    r"Exa::Client\.new" + CLIENT_ARGS + r"[ \t]*\r?\n(?(3)[ \t]*end[ \t]*\r?\n)\1end\b", re.M
+)
+RUBY_MODULE = re.compile(r"^[ \t]*module[ \t]+Exa[ \t]*\r?$", re.M)
+RUBY_SEARCH = re.compile(r"(?<![\w.])client\.search\.(?:contents|find_similar|answer)\(")
 # A chained call assigns its result to the variable.
 CONSTRUCTOR = re.compile("(" + EXA_CLASS + r")\s*(?!" + CLIENT_ARGS + r"\s*\.)\(")
 # Only bind a direct reference to a known client's research namespace.
@@ -246,7 +258,25 @@ RESEARCH_ALIAS = re.compile(
 RESEARCH = (
     r"(?<![\w.])(?P<research>(?:(?:(?P<inline>" + EXA_CLASS + r")\s*" + CLIENT_ARGS + r"|"
     r"(?P<client>" + CLIENT + r"))\s*\.\s*research|(?P<alias>" + CLIENT + r"))\s*\.\s*"
-    r"(?P<method>create|create_task|get_task|poll_task|list_tasks|createTask|getTask|pollTask|listTasks)\s*\()"
+    r"(?P<method>create|create_task|get_task|poll_task|list_tasks|createTask|getTask|pollTask|listTasks|"
+    r"get|list|cancel)\s*\()"
+)
+
+
+# Relative paths and imported endpoint names need additional provider evidence.
+GO_PACKAGE = r"^[ \t]*(?P<go_package>package[ \t]+(?P<pkg>\w+)[ \t]*\r?$|```|~~~)"
+GO_REQUEST = (
+    r'(?<![\w.])(?P<go_request>(?:\w+\.){1,3}newRequest\(\s*\w+\s*,\s*'
+    r'http\.Method(?:Get|Post|Delete)\s*,\s*"/?research/v\d+(?:/tasks)?")(?=\s*[,)])'
+)
+AXIOS_EXA = re.compile(
+    r"axios\.create\(\s*\{\s*baseURL\s*:\s*(\w+)\.BASE_URL\s*,\s*headers\s*:\s*\{"
+    r"""[^{};]{0,512}["']x-api-key["']\s*:\s*process\.env\.EXA_API_KEY(?=\s*(?:[,}]|\|\||\?\?))"""
+)
+AXIOS_RESEARCH = (
+    r"(?<![\w.])(?P<axios_request>(?P<instance>\w+)\.(?:post|get|delete)(?:<[\w.]+>)?\(\s*"
+    r"(?P<template>`\$\{)?(?P<config>\w+)\.ENDPOINTS\.RESEARCH_TASKS"
+    r"(?(template)\}(?:/\$\{\w+\})?`))(?=\s*[,)])"
 )
 
 
@@ -336,7 +366,11 @@ def _mentions(text, rule, context):
     research_aliases = set()
     clients = {}
     if rule == EXA:
-        patterns.extend((EXA_IMPORT, ASSIGNMENT, RESEARCH))
+        ruby_search = None
+        patterns.extend((EXA_IMPORT, RUBY_REQUIRE, ASSIGNMENT, GO_PACKAGE, GO_REQUEST,
+                         AXIOS_RESEARCH, RESEARCH, exa_guidance.REFERENCE))
+        go_exa = False
+        axios_configs = {}
     if rule == SLACK:
         patterns.extend((SLACK_IMPORT, ASSIGNMENT, SLACK_UPLOAD))
         classes = {}
@@ -362,6 +396,38 @@ def _mentions(text, rule, context):
             if cue:
                 yield match, rule.path, cue
             continue
+        if match.lastgroup == "ruby":
+            if RUBY_CLIENT in constructors:
+                continue
+            constructors.add(RUBY_CLIENT)
+            if "```" not in text and "~~~" not in text:
+                for factory in RUBY_FACTORY.finditer(text, match.end()):
+                    clients.setdefault(factory[2], RUBY_CLIENT)
+                # A truncated module may omit its client helper.
+                module = RUBY_MODULE.search(text, match.end())
+                if module and not re.search(r"(?m)^[ \t]*def[ \t]+client\b", text):
+                    ruby_search = RUBY_SEARCH.search(text, module.end())
+            continue
+        if match.lastgroup == "go_package":
+            go_exa = match["pkg"] == "exa"
+            axios_configs.clear()
+            continue
+        if match.lastgroup == "go_request":
+            if go_exa and not NOT_SENT.search(match.group()):
+                yield match, rule.path, "newRequest"
+            continue
+        if match.lastgroup == "axios_request":
+            if axios_configs.get(match["instance"]) == match["config"]:
+                yield match, rule.path, "RESEARCH_TASKS"
+            continue
+        if match.lastgroup == "reference":
+            qualified = bool(match["qualified"])
+            target = "exa" if qualified else "research"
+            if target in clients and not clients[target] and target not in research_aliases:
+                continue
+            if exa_guidance.describes_use(match, qualified=qualified):
+                yield match, rule.path, "Exa SDK description"
+            continue
         if match.lastgroup == "imports":
             if match["package"]:
                 names = {name.strip() for name in match["names"].strip("()").split(",")}
@@ -380,19 +446,27 @@ def _mentions(text, rule, context):
             init = CONSTRUCTOR.match(text, match.end())
             alias = RESEARCH_ALIAS.match(text, match.end())
             target = match["variable"]
+            config = AXIOS_EXA.match(text, match.end())
+            axios_configs[target] = config[1] if config else None
             research_aliases.discard(target)
             if alias and clients.get(alias["direct"] or alias["cast"]):
                 research_aliases.add(target)
-            clients[target] = bool(init and init[1] in constructors)
+            clients[target] = init[1] if init and init[1] in constructors else None
             continue
         if match.lastgroup == "research":
             name = match["client"]
             if match["inline"]:
-                known = match["inline"] in constructors
+                known = match["inline"] if match["inline"] in constructors else None
             elif match["alias"]:
                 known = match["alias"] in research_aliases
+            elif name == "client" and name not in clients and ruby_search and ruby_search.end() <= match.start():
+                known = RUBY_CLIENT
             else:
                 known = clients.get(name, context and name in ("client", "exa"))
+            if match["method"] in ("get", "list", "cancel") and known != RUBY_CLIENT:
+                continue
+            if not known and name == "exa" and name not in clients:
+                known = exa_guidance.describes_use(match, qualified=True)
             if known:
                 yield match, rule.path, "research." + match["method"]
             continue
@@ -405,6 +479,10 @@ def _mentions(text, rule, context):
         token = re.split(r"[?#]", match.group(), maxsplit=1)[0].rstrip(".,);:]")
         token = token.removesuffix("**").rstrip(".,);:]")
         if token.startswith("/") and not token.startswith("//"):
+            if rule == EXA and re.fullmatch(r"/research/v[0-9]+(?:/tasks)?", token):
+                if exa_guidance.describes_use(match, route=True):
+                    yield match, token, "Exa request description"
+                    continue
             if not context and not EXA_ROUTE.search(text[max(0, match.start()-80):match.start()]):
                 continue
             path = token
@@ -576,9 +654,7 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             elif ASSIGN.match(left):
                 left = ""
             comment = COMMENT.search("\n" + prefix)
-        elif sdk and rule == EXA and ASSIGN.match(re.sub(r"\bawait\s*$", "", left)):
-            left = ""
-        elif sdk and rule == SLACK:
+        elif sdk and rule in (EXA, SLACK):
             left = re.sub(r"\bawait\s*$", "", left)
             if ASSIGN.match(left):
                 left = ""
@@ -587,12 +663,14 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         pieces = SENTENCE_BREAK.split(before)
         label = (len(pieces) > 1 or match.start() <= 240) and LABEL.match(pieces[-1])
         suffix = right
-        if sdk or (call and name == "HTTP call"):
+        # Descriptions and relative routes have no argument list to strip.
+        sdk_call = sdk and match.lastgroup not in (None, "reference")
+        if sdk_call or (call and name == "HTTP call"):
             # Take the final closing parenthesis, unless a comment follows it.
             tail = re.search(r"\)\s*;?\s*((?:#|//).*|[^)]*)$", right)
             suffix = tail[1] if tail else ""
-        if sdk and rule == SLACK:
-            # A file title or initial comment can contain retirement words.
+        if sdk_call and rule in (EXA, SLACK):
+            # A file title or research query can contain retirement words.
             right = suffix
         hist = (assigned_warning or WARNING.search(left) or HISTORY.search(left) or HISTORY.search(right)
                 or REMOVED_AFTER.search(right) or label)
@@ -604,7 +682,12 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             if notice and notice["actor"].lower() in ("we", "they", *rule.host.split(".")[:-1]):
                 hist = notice
         if comment and not hist:
-            hist = _comment_warning(comment[1])
+            if sdk and rule == EXA:
+                # A longer comment may concern the token or another API.
+                note = comment[1].strip().rstrip(".!")
+                hist = DEPRECATION.fullmatch(note) or AVOID_THIS.search(note)
+            else:
+                hist = _comment_warning(comment[1])
         if hist:
             cue = (LABEL_WORD.search(hist.group()).group() if hist is label
                    else hist.groupdict().get("cue") or hist.group().strip(" `*"))
