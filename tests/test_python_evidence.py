@@ -48,6 +48,48 @@ class PythonHttpEvidence(unittest.TestCase):
             send("https://api.exa.ai/research/input")
         """, 3, 4)
 
+    def test_client_created_only_in_populated_branch(self):
+        factory = "from exa_py import Exa\ndef open_feed(value):\n    return Exa(value)\n"
+        for code in (
+            """
+            def submit(value=None):
+                if value:
+                    conn = open_feed(value)
+                return conn.research.create_task(topic)
+            """,
+            """
+            class Search:
+                def __init__(self, value=None):
+                    self.conn = None
+                    if value:
+                        self.conn = open_feed(value)
+                def submit(self):
+                    return self.conn.research.create(topic)
+            """,
+            """
+            value = ""
+            conn = None
+            if value:
+                conn = open_feed(value)
+            def submit():
+                return conn.research.create(topic)
+            """,
+        ):
+            doc = factory + textwrap.dedent(code).strip()
+            self.assertEqual(detect(doc), [{"line": len(doc.splitlines()), "kind": "sdk"}])
+            self.assertEqual(inspect_document(doc)["status"], "review")
+
+    def test_conditional_origin_does_not_replace_a_different_host(self):
+        code = """
+            def read(value=None):
+                host = None
+                if value:
+                    host = "https://api.exa.ai"
+                httpx.get(host + "/research/items")
+        """
+        self.check(code, 5)
+        self.check(code.replace("host = None", 'host = "https://other.example"'))
+
     def test_required_value_can_guard_either_branch(self):
         for default in ("None", '""'):
             for guard in ("if token:", "if token is not None:", "if not token: return 'Missing'\nelse:",

@@ -661,11 +661,19 @@ class Analysis:
                         empty = env.get(name_of(subject)) in (NULL, "")
                         exits = arm and isinstance(arm[-1], (ast.Return, ast.Raise))
                         if empty:
-                            # A guide may leave required inputs blank. Check the
-                            # populated path too, without mixing its assignments
-                            # into a lazy initializer on the default path.
+                            # Blank inputs in a guide can be supplied by the reader.
+                            # Keep a client created on just one path, but never
+                            # replace the guard itself or an explicit destination.
+                            populated = env if exits else self.fork(env)
                             value = self.block(arm, self.fork(env) if exits else env, origin)
-                            alternate = self.block(other, env if exits else self.fork(env), origin)
+                            alternate = self.block(other, populated, origin)
+                            if other and not exits:
+                                for field, item in populated.items():
+                                    if field == name_of(subject) or env.get(field) not in (None, NULL, ""):
+                                        continue
+                                    if (is_sdk(item) or retired("/research/v1", item) or retired(item)
+                                            or isinstance(item, Client) and retired("/research/v1", item.base)):
+                                        env[field] = item
                             if exits and (isinstance(value, Client) or retired("/research/v1", value)):
                                 return value
                             value = alternate if exits else value or alternate
