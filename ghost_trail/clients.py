@@ -14,15 +14,20 @@ from .targets import _blocks, _PYTHON, _JS, _MAX_SOURCE
 
 # Only apply a continuation to a commented request, never to executable code.
 _GONE = re.compile(
-    r"^[ \t]*(?://|#)[ \t]*(?:(?:answers?|returns?|responds? with|received|"
-    r"devuelve|responde con)\s+)?[*':\x60 ]*(?:HTTP/?[\d.]*\s+)?410\b", re.I
+    r"^[ \t]*(?://|#)[ \t]*[*':\x60 ]*"
+    r"(?:(?:answers?|returns?|responds? with|received|devuelve|responde con)[ \t]+"
+    r"[*':\x60 ]*(?:HTTP/?[\d.]*[ \t]+)?410\b(?![*\x60 ]*(?:requests?|bytes?|calls?)\b)"
+    r"|HTTP/?[\d.]*[ \t]+410\b)", re.I
 )
 _WARNING = re.compile(
-    r"\b(?:(?:do not|don['’]t|never)\s+(?:use|send|run|call|copy)\s+"
-    r"(?:this|the following)(?:\s+(?:request|code|example|endpoint))?"
-    r"|(?:this|the|exa)?\s*(?:research\s+)?(?:endpoint|api|method|request)\s+"
+    r"^\s*[#>*_-]*\s*(?:(?:warning|note|aviso):\s*)?"
+    r"(?:(?:do not|don['’]t|never)\s+(?:use|send|run|call|copy)\s+"
+    r"(?:this|the following)\s+(?:request|code|example|endpoint)"
+    r"|(?:this\s+|(?:(?:the|exa)\s+)?research\s+)(?:endpoint|api|method|request)\s+"
     r"(?:has been|is|was)\s+(?:retired|deprecated|removed)"
-    r"|no (?:uses|utilices|envíes|ejecutes) (?:este|esta|el siguiente|la siguiente))\b", re.I
+    r"|no (?:uses|utilices|envíes|ejecutes) (?:este|esta|el siguiente|la siguiente)"
+    r"\s+(?:ejemplo|solicitud|código|petición|llamada))"
+    r"[\s*_.:!]*(?:(?:it uses|this uses) (?:the )?retired (?:API|endpoint)[.!:]*)?$", re.I
 )
 
 
@@ -101,7 +106,7 @@ def add_clients(text, hits, compiler):
             hit.update(decision="history", cue="warning before example")
             continue
         begin = text.rfind("\n", 0, pos) + 1
-        if text[begin:pos].lstrip().startswith(("//", "#")):
+        if re.match(r"^[ \t]*(?://|#(?!#))", text[begin:pos]):
             end = text.find("\n", pos)
             if end != -1 and _GONE.match(text[end + 1:end + 150]):
                 hit.update(decision="history", cue="retirement response")

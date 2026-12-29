@@ -42,6 +42,37 @@ class Clients(unittest.TestCase):
         active = doc.replace("Do not send this request.", "Do not share your password.")
         self.assertEqual(inspect_document(active)["status"], "review")
 
+    def test_warnings_about_secrets_do_not_hide_a_call(self):
+        for note in ("Do not use this API key in production. Replace it with your own.",
+                     "Do not copy this example token.",
+                     "No uses esta clave de ejemplo. Pon la tuya.",
+                     "This method is retired. Use the following instead."):
+            sample = note + "\n" + FENCE + "sh\n" + OLD + "\n" + FENCE
+            self.assertEqual(inspect_document(sample)["status"], "review", note)
+        for note in ("Do not send this request. It uses the retired API.",
+                     "No uses este ejemplo."):
+            sample = note + "\n" + FENCE + "sh\n" + OLD + "\n" + FENCE
+            self.assertEqual(inspect_document(sample)["status"], "history", note)
+
+    def test_active_examples_after_unrelated_notice_or_prerequisite(self):
+        for note in ("The /search endpoint is deprecated. Use the Research API instead:",
+                     "Do not run this code without setting EXA_API_KEY first.",
+                     "Do not use this request until your key is ready.",
+                     "The API is retired. This example replaces it."):
+            for language, code in (("bash", "curl -X " + OLD), ("python", PY),
+                                   ("py", 'requests.post("https://api.exa.ai/research/v1")')):
+                doc = "\n".join([note, "", FENCE + language, code, FENCE])
+                self.assertEqual(inspect_document(doc)["status"], "review", doc)
+
+    def test_heading_followed_by_error_documentation(self):
+        for second in ("# 410 Gone is returned for missing tasks", "# Returns HTTP 410"):
+            doc = "## " + OLD + "\n" + second
+            self.assertEqual(inspect_document(doc)["status"], "review")
+
+    def test_count_in_comment_is_not_a_status(self):
+        for second in ("410 requests per minute", "returns 410 bytes", "410 calls"):
+            self.assertEqual(inspect_document("# " + OLD + "\n# " + second)["status"], "review")
+
     def test_response_comment_must_continue_a_comment(self):
         for leader in ["//", "#"]:
             doc = leader + " Example: " + OLD + "\n" + leader + " returns **410** Gone"

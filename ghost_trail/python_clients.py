@@ -129,6 +129,7 @@ class Analysis:
         self.provider = provider
         self.hits = set()
         self.active = set()
+        self.callers = []
         self.budget = 120000
         self.queue = []
         self.visited = set()
@@ -164,12 +165,14 @@ class Analysis:
         if isinstance(node, ast.Attribute) and node.attr in ORIGINS:
             old = env.get(name_of(node.value))
             if isinstance(old, Client):
-                self.budget -= len(env)
-                for alias, obj in env.items():
-                    if obj is old:
-                        env[alias] = None
-                    elif isinstance(obj, tuple) and obj[0] is old:
-                        env[alias] = None
+                # Mutating a passed client also affects its caller's aliases
+                # and bound methods. Rebinding a local name does not.
+                for scope in [env, *self.callers]:
+                    self.budget -= len(scope)
+                    self.step()
+                    for alias, obj in scope.items():
+                        if obj is old or (isinstance(obj, tuple) and obj[0] is old):
+                            scope[alias] = None
         env[key] = value
 
     def expr(self, n, env, origin=None):
@@ -278,7 +281,11 @@ class Analysis:
                     if val == METHOD or (isinstance(val, str) and re.match(r"^/?research/", val)):
                         evidence = node
                         break
-            return self.invoke(target, args, kwargs, evidence)
+            self.callers.append(env)
+            try:
+                return self.invoke(target, args, kwargs, evidence)
+            finally:
+                self.callers.pop()
         if isinstance(target, Instance):
             init = target.attrs.get("self.__init__")
             if isinstance(init, Function) and (args or kwargs):

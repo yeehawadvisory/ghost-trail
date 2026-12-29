@@ -211,6 +211,30 @@ class PythonEvidence(unittest.TestCase):
             send('/research/v1')
         """, [])
 
+    def test_host_mutation_in_called_helper(self):
+        setup = """
+            import httpx
+            client = httpx.Client(base_url="https://api.exa.ai")
+            def use_proxy(c):
+                c.base_url = "https://internal.example.org"
+        """
+        self.check(setup + """
+            use_proxy(client)
+            client.post("/research/v1", json={})
+        """, [])
+        self.check(setup + """
+            client.post("/research/v1")
+            send = client.post
+            use_proxy(c=client)
+            client.post("/research/v1")
+            send("/research/v1")
+        """, [(6, "http")])
+        self.check(setup + """
+            other = httpx.Client(base_url="https://api.exa.ai")
+            use_proxy(other)
+            client.post("/research/v1")
+        """, [(8, "http")])
+
     def test_bounded_input(self):
         for text in ('"research"\n :\n\x00x', 'research' + 'x' * 256000,
                      'research = ' + '1 + ' * 2000 + '2',
