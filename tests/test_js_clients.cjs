@@ -275,3 +275,47 @@ test("fetch aliases require a native binding or explicit native fallback", () =>
     base + 'const send = fetch; ' + run + ' // Do not use this request'
   );
 });
+
+test("polyfills, wrappers and CommonJS request clients preserve an explicit URL", () => {
+  const run = 'fetch(origin + "/research/v1")';
+  for (const replacement of ['require("node-fetch")', 'fetch.bind(globalThis)', 'wrap(fetch)', 'customFetch'])
+    check(base + 'globalThis.fetch = ' + replacement + ';\n' + run, "http", 3);
+  for (const op of ["request", "sendRequest", "requestJson", "postJson", "httpRequest"]) {
+    const call = op + '({method:"POST", url:origin + "/research/v1"})';
+    for (const init of ['require("request-promise")', 'require("./transport")', 'runtime.client'])
+      check(base + 'const ' + op + ' = ' + init + ';\n' + call, "http", 3);
+    clear(base + 'const ' + op + ' = require("./mocks/transport");\n' + call,
+          base + 'const ' + op + ' = logger;\n' + call);
+  }
+  clear(base + 'globalThis.fetch = jest.fn();\n' + run,
+        base + 'globalThis.fetch = console.log;\n' + run);
+});
+
+test("only warnings about the request apply to a URL argument", () => {
+  const example = base + 'const api = axios.create({ baseURL: origin });\n' +
+    'api.post("/research/v1", // ';
+  const end = '\n  data);';
+  check(example + 'never send PII in the query' + end, "http", 3);
+  check(example + 'Do not use a real password' + end, "http", 3);
+  check(example + 'Do not send API keys' + end, "http", 3);
+  clear(example + 'never send this request' + end, example + 'retired' + end,
+        example + 'never call the Exa Research API' + end);
+});
+
+test("explicit provider helpers retain unversioned routes", () => {
+  check('fetch(getBaseUrl("exa") + "/research/tasks")', "http", 1);
+  clear('fetch(getBaseUrl("other") + "/research/tasks") // exa',
+        'import { BASE_URLS } from "./urls"; fetch(BASE_URLS.exa + "/research/v2preview")');
+});
+
+test("deletion, helper writes, testing modules and callback reassignment invalidate bindings", () => {
+  const setup = 'import { BASE_URLS as services } from "./urls";\n';
+  const run = 'fetch(services.exa + "/research/v1")';
+  const rewrite = 'function change(table) { table.exa = alternate; }\n';
+  check(setup + rewrite + 'change(other);\n' + run, "http", 4);
+  clear(setup + 'delete services.exa; ' + run,
+        setup + rewrite + 'change(services); ' + run,
+        setup + 'const edit = t => Object.assign(t, {exa: alternate}); edit(services); ' + run,
+        setup.replace("./urls", "some-sdk/testing") + run,
+        base + 'function run(send, url) { send = logger; send(url) } run(fetch, origin + "/research/v1")');
+});

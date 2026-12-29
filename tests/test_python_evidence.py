@@ -48,6 +48,24 @@ class PythonHttpEvidence(unittest.TestCase):
             send("https://api.exa.ai/research/input")
         """, 3, 4)
 
+    def test_lazy_sdk_binding(self):
+        code = textwrap.dedent("""
+            from exa_py import Exa
+            client = None
+            def session():
+                global client
+                if CONDITION:
+                    client = Exa(api_key=key)
+                return client
+            session().research.create_task(instructions="Summarize")
+        """).strip()
+        for condition in ("not client", "client is None", "client == None", "not hasattr(client, 'search')"):
+            with self.subTest(condition=condition):
+                doc = code.replace("CONDITION", condition)
+                self.assertEqual(detect(doc), [{"line": 8, "kind": "sdk"}])
+                self.assertEqual(inspect_document(doc)["status"], "review")
+        self.check(code.replace("CONDITION", "client is not None"))
+
     def test_lazy_connection(self):
         code = """
             class Shelf:
@@ -103,7 +121,99 @@ class PythonHttpEvidence(unittest.TestCase):
         self.check("""
             origin = runtime or "https://api.exa.ai"
             httpx.Client(base_url=origin).get("/research/items")
+        """, 2)
+        self.check("""
+            import os
+            origin = os.environ.get("EXA_BASE_URL") or "https://api.exa.ai"
+            httpx.Client(base_url=origin).get("/research/items")
+            mirror = "https://example.org" or "https://api.exa.ai"
+            httpx.Client(base_url=mirror).get("/research/items")
+        """, 3)
+
+    def test_explicit_base_and_unpacked_options(self):
+        self.check("""
+            from httpx import Client
+            Client(base_url="https://api.exa.ai", **extra).post("/research/items")
+            Client(**extra, base_url="https://example.org").post("/research/items")
+            Client(base_url="https://api.exa.ai", transport=custom, **extra).post("/research/items")
+        """, 2)
+
+    def test_helper_default_remains_possible_with_unpacked_options(self):
+        self.check("""
+            def fetch(route, *, root="https://api.exa.ai", **options):
+                return requests.get(root + route, **options)
+            fetch("/research/items", **options)
+            fetch("/research/items", root="https://example.org", **options)
+        """, 3)
+
+    def test_runtime_constructor_argument_and_explicit_override(self):
+        code = textwrap.dedent("""
+            import os
+            class Archive:
+                def __init__(self, root="https://api.exa.ai"):
+                    self.root = root
+                def read(self):
+                    return requests.get(self.root + "/research/items")
+            Archive(SOURCE).read()
         """)
+        self.check(code.replace("SOURCE", 'os.environ["ROOT"]'), 6)
+        self.check(code.replace("SOURCE", '"https://api.exa.ai.example.org"'))
+
+    def test_instance_fields_assigned_after_construction(self):
+        code = textwrap.dedent("""
+            from exa_py import Exa
+            class Shelf:
+                def __init__(self):
+                    self.api = None
+                    self.base = None
+            shelf = Shelf()
+            shelf.api = Exa(key)
+            shelf.api.research.create_task(topic)
+            shelf.base = "https://api.exa.ai"
+            requests.get(shelf.base + "/research/items")
+        """).strip()
+        self.assertEqual(detect(code), [{"line": 8, "kind": "sdk"}, {"line": 10, "kind": "http"}])
+
+    def test_path_updated_by_method(self):
+        code = textwrap.dedent("""
+            class Index:
+                def __init__(self):
+                    self.path = "/research/v0"
+                def select(self, route):
+                    self.path = route
+                def update(self, route):
+                    self.select(route)
+                def sync(self):
+                    return httpx.post("https://api.exa.ai" + self.path)
+            index = Index()
+            index.METHOD("/research/v1")
+            index.sync()
+        """)
+        for method in ("select", "update"):
+            with self.subTest(method=method):
+                source = code.replace("METHOD", method)
+                self.check(source, 11)
+                self.check(source.replace("/research/v1", "/agent/runs"))
+
+    def test_optional_sdk_returns(self):
+        for body, args in (
+            ("if not enabled: return None\nelse: return Exa(key)", ""),
+            ("if enabled: return Exa(key)\nelse: return None", ""),
+            ("if cached: return cached\nreturn Exa(key)", "runtime"),
+        ):
+            with self.subTest(body=body):
+                code = ("from exa_py import Exa\ndef choose(cached=None):\n"
+                        + textwrap.indent(body, "    ") + f"\nchoose({args}).research.create(q)")
+                self.assertEqual(detect(code), [{"line": 5, "kind": "sdk"}])
+                if args:
+                    self.check(code.replace("choose(runtime)", "choose(Other())"))
+
+    def test_http_patch_does_not_exempt_mock_receiver(self):
+        for name, expected in (("mock_client", ()), ("fake", ()), ("stub", ()), ("session", (2,))):
+            with self.subTest(name=name):
+                code = (f'{name} = httpx.Client(base_url="https://api.exa.ai")\n'
+                        f'{name}.patch("/research/items")')
+                self.check(code, *expected)
 
     def test_property_and_host_override(self):
         code = textwrap.dedent("""

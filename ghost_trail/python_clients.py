@@ -121,7 +121,8 @@ def mocked(node, env):
     root = env.get(name.partition(".")[0])
     if name.endswith(".patch") and (isinstance(root, Client) or
                                     isinstance(root, Symbol) and root.name in HTTP_MODULES):
-        return False
+        # Only the HTTP verb is exempt. The receiver can still be a mock.
+        return MOCK.search(name.rpartition(".")[0])
     return MOCK.search(name) or (isinstance(root, Symbol) and MOCK.search(root.name))
 
 
@@ -200,11 +201,9 @@ class Analysis:
             return
         if isinstance(node, ast.Attribute):
             old = env.get(name_of(node.value))
-            if isinstance(old, Instance) and "self." + node.attr in old.attrs:
+            if isinstance(old, Instance):
                 # Bound methods and aliases share the instance's fields.
-                field = "self." + node.attr
-                if old.attrs[field] != value:
-                    old.attrs[field] = None
+                old.attrs["self." + node.attr] = value
                 return
             if node.attr in ORIGINS and isinstance(old, (Client, Settings)):
                 # Mutating a passed client also affects its caller's aliases
@@ -279,7 +278,11 @@ class Analysis:
                 if result is NULL and isinstance(n.op, ast.Or):
                     continue
                 if isinstance(n.op, ast.Or) and result and not isinstance(result, Symbol):
-                    return result if isinstance(result, str) and not unknown else None
+                    # A literal fallback is an observable possible destination.
+                    # Do not substitute inferred settings for an unknown override.
+                    if isinstance(result, str) and (not unknown or isinstance(value, ast.Constant)):
+                        return result
+                    return None
                 if isinstance(value, ast.Constant) and bool(value.value) == isinstance(n.op, ast.Or):
                     return result
                 if result is None or isinstance(result, Symbol):
@@ -413,7 +416,8 @@ class Analysis:
                 self.hit(n.args[position], "sdk", origin)
         if symbol in {"httpx.Client", "httpx.AsyncClient", "requests.Session", "requests.session",
                       "aiohttp.ClientSession"}:
-            if "transport" in kwargs or None in kwargs:
+            # A **mapping cannot replace an explicit base_url keyword.
+            if "transport" in kwargs:
                 return OTHER
             return Client(kwargs.get("base_url", ""), streaming=symbol.startswith("httpx."))
         return self.request(n, target, args, kwargs)
@@ -465,32 +469,36 @@ class Analysis:
         if fn.method and params:
             params, default_nodes = params[1:], default_nodes[1:]
         for i, param in enumerate(params + sig.kwonlyargs):
-            if i < len(args) and i < len(params):
-                value = args[i]
-            elif param.arg in kwargs:
-                value = kwargs[param.arg]
-            elif None in kwargs:
-                # An unpacked mapping can replace a parameter's default.
-                value = None
-            else:
+            positional = i < len(args) and i < len(params)
+            supplied = positional or param.arg in kwargs
+            value = args[i] if positional else kwargs.get(param.arg)
+            if not supplied and None not in kwargs:
                 value = self.expr(default_nodes[i], fn.scope)
-            if (value is None and param.annotation and param.arg not in kwargs and None not in kwargs and
-                    (i >= len(args) or i >= len(params)) and default_nodes[i] is None):
-                tag = self.expr(param.annotation, local)
-                if isinstance(tag, str):
-                    tag = local.get(tag)
-                if isinstance(tag, Symbol) and tag.name in SDK_TYPES:
-                    value = Client(HOST, sdk=True)
+                if param.annotation and default_nodes[i] is None:
+                    tag = self.expr(param.annotation, local)
+                    if isinstance(tag, str):
+                        tag = local.get(tag)
+                    if isinstance(tag, Symbol) and tag.name in SDK_TYPES:
+                        value = Client(HOST, sdk=True)
+            elif value is None and default_nodes[i] is not None and (
+                    not supplied or (fn.method and fn.node.name == "__init__")):
+                # Unknown options or a runtime constructor argument leave an
+                # explicit default host possible. A known override takes priority.
+                fallback = self.expr(default_nodes[i], fn.scope)
+                if retired("/research/v1", fallback):
+                    value = fallback
             local[param.arg] = value
         result = self.block(fn.node.body, local, origin)
         if fn.method and fn.node.name == "__init__":
             fn.scope.update({k: v for k, v in local.items() if k.startswith("self.")})
         elif fn.method and self.callers:
-            # A called setter can invalidate a previously known host or client.
+            # Propagate a setter's writes to the instance and its calling method.
+            caller = self.callers[-1]
             for key, old in fn.scope.items():
-                if (key.startswith("self.") and isinstance(old, (str, Client, Settings))
-                        and local.get(key) != old):
-                    fn.scope[key] = None
+                if key.startswith("self.") and local.get(key) != old:
+                    fn.scope[key] = local.get(key)
+                    if caller.get("self." + fn.node.name) is fn:
+                        caller[key] = local.get(key)
         self.active.remove(fn)
         return result
 
@@ -501,28 +509,39 @@ class Analysis:
         test = n.test
         if env.get(name_of(test)) is NULL:
             return self.block(n.orelse, env, origin)
+        if (isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not)
+                and env.get(name_of(test.operand)) is NULL):
+            return self.block(n.body, env, origin)
         if (isinstance(test, ast.Compare) and len(test.ops) == 1
-                and isinstance(test.ops[0], (ast.Is, ast.IsNot))
+                and isinstance(test.ops[0], (ast.Is, ast.IsNot, ast.Eq, ast.NotEq))
                 and isinstance(test.comparators[0], ast.Constant)
                 and test.comparators[0].value is None):
             current = env.get(name_of(test.left))
-            if current is NULL or isinstance(current, (str, Client, Instance, Settings)):
-                selected = (current is NULL) == isinstance(test.ops[0], ast.Is)
+            if current is NULL or (isinstance(test.ops[0], (ast.Is, ast.IsNot))
+                                   and isinstance(current, (str, Client, Instance, Settings))):
+                selected = (current is NULL) == isinstance(test.ops[0], (ast.Is, ast.Eq))
                 return self.block(n.body if selected else n.orelse, env, origin)
         left, right = self.fork(env), self.fork(env)
         first = self.block(n.body, left, origin)
         second = self.block(n.orelse, right, origin)
         # A runtime override can return an unresolved value before a default.
-        if first is None and name_of(test) in env and isinstance(n.body[-1], ast.Return):
+        if (first is None and name_of(test) in env and isinstance(n.body[-1], ast.Return)
+                and not (isinstance(test, ast.Name) and name_of(n.body[-1].value) == test.id)):
             first = OTHER
         for key in left.keys() | right.keys():
             lhs, rhs = left.get(key), right.get(key)
             if lhs == rhs:
                 env[key] = lhs
-            elif env.get(key) is None and (lhs is None or rhs is None) and (is_sdk(lhs) or is_sdk(rhs)):
-                env[key] = lhs or rhs
+            elif env.get(key) in (None, NULL) and (
+                    (lhs in (None, NULL) and is_sdk(rhs)) or (rhs in (None, NULL) and is_sdk(lhs))):
+                env[key] = lhs if is_sdk(lhs) else rhs
             else:
                 env[key] = None
+        # A guard returning None cannot supply a competing client.
+        if first is NULL and is_sdk(second):
+            return second
+        if second is NULL and is_sdk(first):
+            return first
         if first and second and first != second:
             return OTHER
         return first or second

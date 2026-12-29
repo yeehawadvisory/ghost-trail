@@ -8,7 +8,7 @@ const SDK = /^(?:create|get|pollUntilFinished|createTask|getTask|pollTask|listTa
 const LOCAL_CLIENT = /^(?:\.{1,2}\/|@\/)(?:[\w.-]+\/)*exa(?:[-_]client)?(?:\.[cm]?[jt]s)?$/i;
 const AUTHORITY = /^(?:https:\/\/api\.exa\.ai(?::443)?|http:\/\/api\.exa\.ai(?::80)?)(?=\/|$)/i;
 const MOCK = /(?:mock|stub|fixture|fake|^test$|^it$|^describe$|^expect$)/i;
-const TEST_IMPORT = /(?:^|[/.-])(?:__)?(?:mock|stub|fixture|fake|test)s?(?:__)?(?:$|[/.-])/i;
+const TEST_IMPORT = /(?:^|[/.-])(?:__)?(?:(?:mock|stub|fixture|fake|test)s?|testing)(?:__)?(?:$|[/.-])/i;
 const URL_TABLE = /^(?:(?:[A-Z0-9]+_)*(?:PROVIDER|SERVICE)_)?(?:API_)?BASE_URLS$/;
 const REST_FACTORY = /^(?:create|define|register|build|make)(?:Rest|Http|Api)(?:Pack|Provider|Integration|Connector|Actions)$/;
 const VERSIONED_PATH = /^\/research\/v\d+(?:[/?#]|$)/;
@@ -16,11 +16,13 @@ const UNSAFE_PATH = /\\|\/(?:\.|%2e){1,2}(?:[\/?#]|$)/i;
 const REQUEST = /^(?:fetch|fetchWithRetry|axios|request|rawRequest|requestJson|sendRequest|httpRequest|getJson|postJson|[a-z]*exa(?:Request|Fetch|Client)?|get|post|put|delete|patch)$/i;
 const CALLBACK = /^(?:map|then|forEach|invoke|execute|retry|withRetry|callWithRetry)$/;
 const PROVIDER = "\0provider:exa";
+const TABLE_BASE = "\0table:exa";
 const UNKNOWN = "\0";
 const NO_ENV = new Map();
 const HTTP_VERB = /^(?:post|get|put|delete|patch)$/i;
 const RETIREMENT = /\b(?:deprecated|retired|removed)(?! (?:the |extra |old ){0,2}(?:key|token|options?|imports?|parameters?|headers?)\b)/i;
 const WARNING = /\b(?:(?:do not|don't|never) (?:use|send|call|run|copy)|no longer (?:available|supported|works)|migrat(?:e|ing|ion)|HTTP 410|no us(?:e|es)|obsoleto)\b/i;
+const TARGET_WARNING = /\b(?:(?:do not|don't|never) (?:use|send|call|run|copy)(?=\s+(?:(?:this|the) )?(?:Exa )?(?:Research )?(?:request|call|endpoint|method|API(?! (?:key|token|secret|credential))|URL|path|route|example|code)\b|[\s.!*/]*$)|no longer (?:available|supported|works)|HTTP 410|obsoleto)\b/i;
 const MAX_SOURCE = 256000;
 
 function absent(expr) {
@@ -69,7 +71,7 @@ function scan(text) {
   const returns = new Map(), requests = new Map(), types = new Map(), fields = new Map();
   const hits = new Map(), lines = text.split(/\r\n?|\n|\u2028|\u2029/);
   const changed = new Set(), aliases = new Map(), relays = new Set();
-  const mutated = new Set();
+  const mutated = new Set(), forwarded = new Map(), reassigned = new Set();
   let fetchChanged = false;
   let budget = 120000;
 
@@ -100,6 +102,22 @@ function scan(text) {
     return ts.isClassLike(n.parent) ? n.parent.pos + ":" + name(n.name) : symbol(n.name);
   }
 
+  // A runtime wrapper or polyfill can still perform HTTP requests. Only
+  // discard substitutions with visible evidence of a different purpose.
+  function nonTransport(expr, depth = 0) {
+    const n = strip(expr);
+    if (!n || depth > 4) return false;
+    if (ts.isBinaryExpression(n) &&
+        [K.QuestionQuestionToken, K.BarBarToken].includes(n.operatorToken.kind))
+      return (!absent(n.left) && nonTransport(n.left, depth + 1)) || nonTransport(n.right, depth + 1);
+    if (ts.isCallExpression(n)) {
+      if (name(n.expression) === "require") return TEST_IMPORT.test(n.arguments[0]?.text || "");
+      return MOCK.test(name(n.expression)) ||
+        (name(n.expression) === "fn" && /^(?:jest|vi)$/.test(name(n.expression.expression)));
+    }
+    return absent(n) || MOCK.test(name(n)) || /^(?:log|logger|warn|debug|print|noop)$/i.test(name(n));
+  }
+
   function assignment(target, value, key = symbol(target)) {
     append(writes, key, strip(value));
     const rhs = strip(value);
@@ -108,7 +126,7 @@ function scan(text) {
       append(aliases, key, alias);
       append(aliases, alias, key);
     }
-    if (value && name(target) === "fetch" && !key &&
+    if (value && name(target) === "fetch" && !key && nonTransport(value) &&
         (!isAccess(target) || /^(?:globalThis|global|window)$/.test(name(target.expression))))
       fetchChanged = true;
     if (!isAccess(target)) return;
@@ -172,14 +190,21 @@ function scan(text) {
           fields.set(symbol(p.name), [n.initializer, name(p.propertyName || p.name)]);
       }
     }
-    if (ts.isBinaryExpression(n) && ts.isAssignmentOperator(n.operatorToken.kind))
-      assignment(strip(n.left), n.operatorToken.kind === K.EqualsToken ? n.right : n);
+    if (ts.isBinaryExpression(n) && ts.isAssignmentOperator(n.operatorToken.kind)) {
+      const key = symbol(n.left);
+      if (key?.declarations?.some(ts.isParameter)) reassigned.add(key);
+      assignment(strip(n.left), n.operatorToken.kind === K.EqualsToken ? n.right : n, key);
+    }
+    if (ts.isDeleteExpression(n)) assignment(strip(n.expression), undefined);
     if (ts.isCallExpression(n)) {
       calls.push(n);
       if (name(n.expression) === "assign" && name(n.expression.expression) === "Object") {
         const dest = strip(n.arguments[0]);
         const root = symbol(isAccess(dest) && name(dest) === "defaults" ? dest.expression : dest);
-        if (root) changed.add(root);
+        if (root) {
+          changed.add(root);
+          mutated.add(root);
+        }
       }
       if (fn && name(n.expression) === "sendMessage" && n.arguments[0] &&
           ts.isObjectLiteralExpression(n.arguments[0]) &&
@@ -196,11 +221,21 @@ function scan(text) {
   visit(file);
   roots.delete(undefined);
   fields.delete(undefined);
+  // Object writes through a local parameter also affect the corresponding
+  // argument. Keep these edges directional so independent calls stay separate.
+  for (const call of calls) {
+    const fn = functions.get(symbol(call.expression));
+    if (!fn || fn.parameters.length > 16) continue;
+    fn.parameters.forEach((p, i) => append(forwarded, symbol(p.name), symbol(call.arguments[i])));
+  }
   // A changed transport invalidates every visible alias, even if the write
   // occurs in a different function. Do not assume an execution order.
   for (const invalid of [changed, mutated]) {
     for (const key of invalid) {
       for (const alias of aliases.get(key) || []) invalid.add(alias);
+      if (invalid === mutated) {
+        for (const arg of forwarded.get(key) || []) mutated.add(arg);
+      }
     }
   }
 
@@ -290,7 +325,7 @@ function scan(text) {
   function single(expr, env) {
     const key = symbol(expr);
     if (!key) return;
-    if (env.has(key)) return env.get(key);
+    if (env.has(key) && !reassigned.has(key)) return env.get(key);
     const defs = values(key);
     if (defs.length === 1) return defs[0];
   }
@@ -366,7 +401,7 @@ function scan(text) {
       else if (isAccess(n)) {
         const table = name(n) === "exa" && importedName(resolve(n.expression, env));
         if (table && URL_TABLE.test(table.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()))
-          out = PROVIDER;
+          out = TABLE_BASE;
         else out = read(prop(n.expression, name(n), env));
       }
     }
@@ -412,7 +447,13 @@ function scan(text) {
     return AUTHORITY.test(raw) && /^\/?$/.test(raw.replace(AUTHORITY, ""));
   }
 
-  function guarded(call) {
+  function researchUrl(url) {
+    if (url.startsWith(TABLE_BASE)) return VERSIONED_PATH.test(url.slice(TABLE_BASE.length));
+    if (url.startsWith(PROVIDER + "/research/")) return true;
+    return AUTHORITY.test(url) && /^\/research\/[^/?#\x00]+/.test(url.replace(AUTHORITY, ""));
+  }
+
+  function guarded(call, target = false) {
     for (let p = call; p; p = p.parent) {
       if (--budget <= 0) return true;
       if (ts.isCallExpression(p) && MOCK.test(name(p.expression))) return true;
@@ -430,7 +471,8 @@ function scan(text) {
     const comment = prefix.match(/\/\*[^*]*\*\/\s*$/)?.[0] || "";
     const note = (/^\s*(?:\/\/|\/\*|\*)/.test(prev) ? prev.slice(-300) : "") + " " + comment + " " +
       (/^[\s;),]*\/[\/*]/.test(tail) ? tail : "");
-    return RETIREMENT.test(note) || WARNING.test(note);
+    // A comment beside a URL can be guidance about another argument.
+    return RETIREMENT.test(note) || (target ? TARGET_WARNING : WARNING).test(note);
   }
 
   function record(expr, kind) {
@@ -500,7 +542,7 @@ function scan(text) {
       const targets = ["url", "path", "endpoint"].map(k => fields.get(k)).filter(Boolean);
       if (targets.length !== 1) continue;
       const url = value(targets[0], NO_ENV);
-      if (VERSIONED_PATH.test(url) && !UNSAFE_PATH.test(url) && !guarded(targets[0]))
+      if (VERSIONED_PATH.test(url) && !UNSAFE_PATH.test(url) && !guarded(targets[0], true))
         record(targets[0], "http");
     }
   }
@@ -515,8 +557,12 @@ function scan(text) {
     if (MOCK.test(receiverName) || /^(?:app|router|server|cache|map|dictionary|headers|params)$/i.test(receiverName)) return;
     const local = functions.get(symbol(op));
     if (local && (requests.has(local) || !relays.has(local))) return;
-    if (!native && !local && ts.isIdentifier(op) && (writes.has(symbol(op)) ||
-        symbol(op)?.declarations?.some(ts.isParameter))) return;
+    if (!native && !local && ts.isIdentifier(op)) {
+      const key = symbol(op), defs = writes.get(key) || [];
+      if (/^(?:fetch|fetchWithRetry|axios)$/.test(method) &&
+          (defs.length || key?.declarations?.some(ts.isParameter))) return;
+      if (reassigned.has(key) || defs.length > 1 || nonTransport(defs[0])) return;
+    }
     if (method === "fetch" && fetchChanged) return;
     if (changed.has(symbol(receiver))) return;
     const config = resolve(single(receiver, env), env);
@@ -530,9 +576,8 @@ function scan(text) {
     const option = paths[0];
     const target = option || first;
     const url = value(target, env);
-    if (UNSAFE_PATH.test(url) || guarded(target)) return;
-    if ((AUTHORITY.test(url) && /^\/research\/[^/?#\x00]+/.test(url.replace(AUTHORITY, ""))) ||
-        (url.startsWith(PROVIDER) && VERSIONED_PATH.test(url.slice(PROVIDER.length)))) return target;
+    if (UNSAFE_PATH.test(url) || guarded(target, true)) return;
+    if (researchUrl(url)) return target;
     if (!/^\/research\/v\d+(?:[/?#]|$|\0)/.test(url)) return;
     const options = option ? first : call.arguments[/^(post|put|patch)$/i.test(method) ? 2 : 1];
     if (method === "fetch" || method === "fetchWithRetry") return;
@@ -588,11 +633,11 @@ function scan(text) {
       if (resolved) {
         const arg = env.get(symbol(resolved)) || call.arguments.find(a => {
           const url = value(a, env);
-          return /^\/research\//.test(url.startsWith(PROVIDER) ? url.slice(PROVIDER.length) : url.replace(AUTHORITY, ""));
+          return researchUrl(url) || url.startsWith("/research/");
         }) ||
           call.arguments.map(a => prop(a, "endpoint", env) || prop(a, "path", env) ||
             prop(a, "url", env)).find(Boolean);
-        if (arg && !guarded(arg)) record(arg, "http");
+        if (arg && !guarded(arg, true)) record(arg, "http");
         else if (!arg && env.has(symbol(sink.expression)) && fetchBinding(strip(sink.expression), env))
           record(resolved, "http");
       }
