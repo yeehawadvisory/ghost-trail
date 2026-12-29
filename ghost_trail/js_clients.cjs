@@ -9,14 +9,22 @@ const LOCAL_CLIENT = /^(?:\.{1,2}\/|@\/)(?:[\w.-]+\/)*exa(?:[-_]client)?(?:\.[cm
 const AUTHORITY = /^(?:https:\/\/api\.exa\.ai(?::443)?|http:\/\/api\.exa\.ai(?::80)?)(?=\/|$)/i;
 const MOCK = /(?:mock|stub|fixture|fake|^test$|^it$|^describe$|^expect$)/i;
 const TEST_IMPORT = /(?:^|[/.-])(?:__)?(?:mock|stub|fixture|fake|test)s?(?:__)?(?:$|[/.-])/i;
+const TESTING = /(?:^|[/.-])(?:__)?testing(?:__)?(?:$|[/.-])/i;
+const URL_TABLE = /^(?:(?:[A-Z0-9]+_)*(?:PROVIDER|SERVICE)_)?(?:API_)?BASE_URLS$/;
+const REST_FACTORY = /^(?:create|define|register|build|make)(?:Rest|Http|Api)(?:Pack|Provider|Integration|Connector|Actions)$/;
+const VERSIONED_PATH = /^\/research\/v\d+(?:[/?#]|$)/;
+const UNSAFE_PATH = /\\|\/(?:\.|%2e){1,2}(?:[\/?#]|$)/i;
 const REQUEST = /^(?:fetch|fetchWithRetry|axios|request|rawRequest|requestJson|sendRequest|httpRequest|getJson|postJson|[a-z]*exa(?:Request|Fetch|Client)?|get|post|put|delete|patch)$/i;
 const CALLBACK = /^(?:map|then|forEach|invoke|execute|retry|withRetry|callWithRetry)$/;
 const PROVIDER = "\0provider:exa";
+const TABLE_BASE = "\0table:exa";
 const UNKNOWN = "\0";
 const NO_ENV = new Map();
 const HTTP_VERB = /^(?:post|get|put|delete|patch)$/i;
 const RETIREMENT = /\b(?:deprecated|retired|removed)(?! (?:the |extra |old ){0,2}(?:key|token|options?|imports?|parameters?|headers?)\b)/i;
 const WARNING = /\b(?:(?:do not|don't|never) (?:use|send|call|run|copy)|no longer (?:available|supported|works)|migrat(?:e|ing|ion)|HTTP 410|no us(?:e|es)|obsoleto)\b/i;
+const TARGET_WARNING = /^(?:do not|don't|never) (?:use|send|call|run|copy)(?: (?:(?:this|the) )?(?:Exa )?(?:Research )?(?:request|call|endpoint|method|API|URL|path|route|example|code))?$/i;
+const TARGET_RETIREMENT = /^(?:(?:(?:the|this) )?(?:Exa )?(?:Research )?(?:API|request|call|endpoint|method|URL|path|route)(?: is| was| has been)? )?(?:(?:retired|deprecated|removed)(?: (?:API|endpoint|route))?|no longer (?:available|supported|works)|HTTP 410(?: Gone)?|obsoleto)$/i;
 const MAX_SOURCE = 256000;
 
 function absent(expr) {
@@ -65,6 +73,9 @@ function scan(text) {
   const returns = new Map(), requests = new Map(), types = new Map(), fields = new Map();
   const hits = new Map(), lines = text.split(/\r\n?|\n|\u2028|\u2029/);
   const changed = new Set(), aliases = new Map(), relays = new Set();
+  const mutated = new Set(), forwarded = new Map(), reassigned = new Set();
+  const callbacks = new Map(), stubs = new Set();
+  let fetchChanged = false;
   let budget = 120000;
 
   function append(map, key, value) {
@@ -94,6 +105,23 @@ function scan(text) {
     return ts.isClassLike(n.parent) ? n.parent.pos + ":" + name(n.name) : symbol(n.name);
   }
 
+  // A runtime wrapper or polyfill can still perform HTTP requests. Only
+  // discard substitutions with visible evidence of a different purpose.
+  function nonTransport(expr, depth = 0) {
+    const n = strip(expr);
+    if (!n || depth > 4) return false;
+    if (ts.isBinaryExpression(n) &&
+        [K.QuestionQuestionToken, K.BarBarToken].includes(n.operatorToken.kind))
+      return (!absent(n.left) && nonTransport(n.left, depth + 1)) || nonTransport(n.right, depth + 1);
+    if (ts.isCallExpression(n)) {
+      if (name(n.expression) === "require")
+        return TEST_IMPORT.test(n.arguments[0]?.text) || TESTING.test(n.arguments[0]?.text);
+      return MOCK.test(name(n.expression)) ||
+        (name(n.expression) === "fn" && /^(?:jest|vi)$/.test(name(n.expression.expression)));
+    }
+    return absent(n) || MOCK.test(name(n)) || /^(?:log|logger|warn|debug|print|noop)$/i.test(name(n));
+  }
+
   function assignment(target, value, key = symbol(target)) {
     append(writes, key, strip(value));
     const rhs = strip(value);
@@ -102,9 +130,15 @@ function scan(text) {
       append(aliases, key, alias);
       append(aliases, alias, key);
     }
+    if (key && value && REQUEST.test(name(target)) && !absent(rhs) && nonTransport(rhs)) stubs.add(key);
+    if (value && name(target) === "fetch" && !key && nonTransport(value) &&
+        (!isAccess(target) || /^(?:globalThis|global|window)$/.test(name(target.expression))))
+      fetchChanged = true;
     if (!isAccess(target)) return;
     let obj = target;
     while (isAccess(obj) && --budget > 0) {
+      const container = symbol(obj.expression);
+      if (container) mutated.add(container);
       if ((obj === target && /^(?:defaults|baseURL|baseUrl)$/.test(name(obj))) ||
           name(obj) === "research") {
         const owner = name(obj.expression) === "defaults" ? obj.expression.expression : obj.expression;
@@ -161,14 +195,21 @@ function scan(text) {
           fields.set(symbol(p.name), [n.initializer, name(p.propertyName || p.name)]);
       }
     }
-    if (ts.isBinaryExpression(n) && ts.isAssignmentOperator(n.operatorToken.kind))
-      assignment(strip(n.left), n.operatorToken.kind === K.EqualsToken ? n.right : n);
+    if (ts.isBinaryExpression(n) && ts.isAssignmentOperator(n.operatorToken.kind)) {
+      const key = symbol(n.left);
+      if (key?.declarations?.some(ts.isParameter)) reassigned.add(key);
+      assignment(strip(n.left), n.operatorToken.kind === K.EqualsToken ? n.right : n, key);
+    }
+    if (ts.isDeleteExpression(n)) assignment(strip(n.expression), undefined);
     if (ts.isCallExpression(n)) {
       calls.push(n);
       if (name(n.expression) === "assign" && name(n.expression.expression) === "Object") {
         const dest = strip(n.arguments[0]);
         const root = symbol(isAccess(dest) && name(dest) === "defaults" ? dest.expression : dest);
-        if (root) changed.add(root);
+        if (root) {
+          changed.add(root);
+          mutated.add(root);
+        }
       }
       if (fn && name(n.expression) === "sendMessage" && n.arguments[0] &&
           ts.isObjectLiteralExpression(n.arguments[0]) &&
@@ -177,16 +218,31 @@ function scan(text) {
           n.arguments[0].properties.some(p => name(p.name) === "path"))
         relays.add(fn);
       if (REQUEST.test(name(n.expression))) append(requests, fn, n);
+      else if (fn && (fetchBinding(strip(n.expression), NO_ENV) ||
+          symbol(n.expression)?.declarations?.some(ts.isParameter)))
+        append(callbacks, fn, n);
     }
     ts.forEachChild(n, child => visit(child, fn));
   }
   visit(file);
   roots.delete(undefined);
   fields.delete(undefined);
+  // Object writes through a local parameter also affect the corresponding
+  // argument. Keep these edges directional so independent calls stay separate.
+  for (const call of calls) {
+    const fn = functions.get(symbol(call.expression));
+    if (!fn || fn.parameters.length > 16) continue;
+    fn.parameters.forEach((p, i) => append(forwarded, symbol(p.name), symbol(call.arguments[i])));
+  }
   // A changed transport invalidates every visible alias, even if the write
   // occurs in a different function. Do not assume an execution order.
-  for (const key of changed) {
-    for (const alias of aliases.get(key) || []) changed.add(alias);
+  for (const invalid of [changed, mutated]) {
+    for (const key of invalid) {
+      for (const alias of aliases.get(key) || []) invalid.add(alias);
+      if (invalid === mutated) {
+        for (const arg of forwarded.get(key) || []) mutated.add(arg);
+      }
+    }
   }
 
   function values(key) {
@@ -280,14 +336,28 @@ function scan(text) {
     if (defs.length === 1) return defs[0];
   }
 
-  function resolve(obj, env) {
+  function resolve(obj, env, invalid) {
     let n = strip(obj);
     for (let i = 0; n && i < 10; i++) {
-      if (changed.has(symbol(n))) return;
+      const key = symbol(n);
+      if (changed.has(key) || invalid?.has(key)) return;
       const def = single(n, env);
       if (!def) return n;
       n = strip(def);
     }
+  }
+
+  // Match the exported name, even if the importer renames it. Local names
+  // alone cannot identify a transport or a table of service origins.
+  function importedName(expr) {
+    const key = symbol(expr);
+    if (changed.has(key) || mutated.has(key) || writes.has(key) || MOCK.test(name(expr))) return "";
+    const spec = key?.declarations?.[0];
+    if (!spec || !ts.isImportSpecifier(spec) || spec.isTypeOnly || spec.parent.parent.isTypeOnly) return "";
+    const moduleName = spec.parent.parent.parent.moduleSpecifier.text;
+    if (TEST_IMPORT.test(moduleName) || TESTING.test(moduleName)) return "";
+    const exported = name(spec.propertyName || spec.name);
+    return MOCK.test(exported) ? "" : exported;
   }
 
   function prop(obj, field, env, depth = 0) {
@@ -336,8 +406,12 @@ function scan(text) {
     } else {
       const def = single(n, env);
       if (def) out = read(def);
-      else if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n))
-        out = read(prop(n.expression, name(n), env));
+      else if (isAccess(n)) {
+        const table = name(n) === "exa" && importedName(resolve(n.expression, env, reassigned));
+        if (table && URL_TABLE.test(table.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()))
+          out = TABLE_BASE;
+        else out = read(prop(n.expression, name(n), env));
+      }
     }
     return out != null && out.length <= 4096 ? out : UNKNOWN;
   }
@@ -381,7 +455,13 @@ function scan(text) {
     return AUTHORITY.test(raw) && /^\/?$/.test(raw.replace(AUTHORITY, ""));
   }
 
-  function guarded(call) {
+  function researchUrl(url) {
+    if (url.startsWith(TABLE_BASE)) return VERSIONED_PATH.test(url.slice(TABLE_BASE.length));
+    if (url.startsWith(PROVIDER + "/research/")) return true;
+    return AUTHORITY.test(url) && /^\/research\/[^/?#\x00]+/.test(url.replace(AUTHORITY, ""));
+  }
+
+  function guarded(call, target = false) {
     for (let p = call; p; p = p.parent) {
       if (--budget <= 0) return true;
       if (ts.isCallExpression(p) && MOCK.test(name(p.expression))) return true;
@@ -397,8 +477,16 @@ function scan(text) {
     const tail = text.slice(call.end, Math.min(call.end + 160, file.getLineEndOfPosition(call.end)));
     const prefix = text.slice(Math.max(0, call.getStart() - 200), call.getStart());
     const comment = prefix.match(/\/\*[^*]*\*\/\s*$/)?.[0] || "";
-    const note = (/^\s*(?:\/\/|\/\*|\*)/.test(prev) ? prev.slice(-300) : "") + " " + comment + " " +
-      (/^[\s;)]*\/[\/*]/.test(tail) ? tail : "");
+    const above = /^\s*(?:\/\/|\/\*|\*)/.test(prev) ? prev.slice(-300) : "";
+    if (target) {
+      // A note beside the URL may concern other arguments or formatting.
+      const after = /^[\s;),]*\/[\/*]/.test(tail) ? tail : "";
+      return [above, comment, after].some(note => {
+        const message = note.replace(/^[\s;),/*]+|[.!*/\s]+$/g, "");
+        return TARGET_RETIREMENT.test(message) || TARGET_WARNING.test(message);
+      });
+    }
+    const note = above + " " + comment + " " + (/^[\s;)]*\/[\/*]/.test(tail) ? tail : "");
     return RETIREMENT.test(note) || WARNING.test(note);
   }
 
@@ -407,15 +495,93 @@ function scan(text) {
     hits.set(line + kind, {line, kind});
   }
 
+  // A transport may be passed directly, or defaulted to the native fetch.
+  // Do not infer an HTTP call from an arbitrary callback's spelling.
+  function fetchBinding(op, env) {
+    if (fetchChanged || !ts.isIdentifier(op) || MOCK.test(op.text)) return false;
+    let fn = resolve(op, env, reassigned);
+    if (fn && ts.isBinaryExpression(fn) &&
+        [K.QuestionQuestionToken, K.BarBarToken].includes(fn.operatorToken.kind)) {
+      const input = strip(fn.left);
+      if (isAccess(input) && !/^(?:fetch|fetchFn)$/.test(name(input))) return false;
+      const source = isAccess(input) ? input.expression : input;
+      const key = symbol(source);
+      if (writes.has(key) || changed.has(key) || mutated.has(key) ||
+          !key?.declarations?.some(ts.isParameter)) return false;
+      fn = strip(fn.right);
+    }
+    return !!fn && ts.isIdentifier(fn) && fn.text === "fetch" && !symbol(fn);
+  }
+
+  function actionFields(expr) {
+    const obj = resolve(expr, NO_ENV);
+    if (!obj || !ts.isObjectLiteralExpression(obj) || obj.properties.length > 128 ||
+        mutated.has(symbol(expr)) || guarded(obj)) return;
+    const fields = new Map();
+    for (const p of obj.properties) {
+      if (--budget <= 0 || !p.name || ts.isComputedPropertyName(p.name)) return;
+      const key = name(p.name);
+      if (!key || fields.has(key)) return;
+      const node = p.initializer || p.name;
+      // Explicit routing overrides take precedence over provider metadata.
+      if (/^(?:host|hostname|port|proxy|transport|base|server)$/i.test(key)) return;
+      if (/^(?:baseURL|origin|apiURL)$/i.test(key) && !knownOrigin(value(node, NO_ENV))) return;
+      if (/^(?:integrationId|integration|providerId|provider)$/.test(key) &&
+          value(node, NO_ENV) !== "exa") return;
+      if (/^(?:deprecated|retired|disabled)$/.test(key) && node.kind !== K.FalseKeyword) return;
+      if (key === "enabled" && node.kind !== K.TrueKeyword) return;
+      if (/^(?:name|description|notice|warning)$/.test(key)) {
+        const note = value(node, NO_ENV);
+        if (RETIREMENT.test(note) || WARNING.test(note)) return;
+      }
+      fields.set(key, node);
+    }
+    return fields;
+  }
+
+  // The registration must bind this particular action array to Exa. An
+  // isolated definition or an unrelated provider elsewhere is insufficient.
+  function registeredActions(call) {
+    if (call.arguments.length !== 1 || !REST_FACTORY.test(importedName(call.expression))) return;
+    const config = actionFields(call.arguments[0]);
+    if (!config || !["integrationId", "integration", "providerId", "provider"].some(k => config.has(k)) ||
+        ["url", "path", "endpoint"].some(k => config.has(k))) return;
+    const binding = config.get("actions");
+    const actions = resolve(binding, NO_ENV);
+    if (!actions || !ts.isArrayLiteralExpression(actions) || actions.elements.length > 128 ||
+        mutated.has(symbol(binding)) || guarded(actions)) return;
+    for (const item of actions.elements) {
+      if (--budget <= 0) return;
+      const fields = actionFields(item);
+      if (!fields || !fields.has("action") || !HTTP_VERB.test(value(fields.get("method"), NO_ENV))) continue;
+      const targets = ["url", "path", "endpoint"].map(k => fields.get(k)).filter(Boolean);
+      if (targets.length !== 1) continue;
+      const url = value(targets[0], NO_ENV);
+      if (VERSIONED_PATH.test(url) && !UNSAFE_PATH.test(url) && !guarded(targets[0], true))
+        record(targets[0], "http");
+    }
+  }
+
   function request(call, env) {
-    const op = strip(call.expression), method = name(op);
-    if (!REQUEST.test(method) || !call.arguments.length) return;
+    const op = strip(call.expression);
+    if (!call.arguments.length) return;
+    const native = fetchBinding(op, env);
+    const injected = native && symbol(op);
+    if (injected && env.size && reassigned.size)
+      env = new Map([...env].filter(([key]) => !reassigned.has(key)));
+    const method = native ? "fetch" : name(op);
+    if (!REQUEST.test(method)) return;
     const receiver = op.expression, receiverName = name(receiver);
     if (MOCK.test(receiverName) || /^(?:app|router|server|cache|map|dictionary|headers|params)$/i.test(receiverName)) return;
     const local = functions.get(symbol(op));
     if (local && (requests.has(local) || !relays.has(local))) return;
-    if (/^(?:fetch|fetchWithRetry|axios)$/.test(method) && (writes.has(symbol(op)) || local ||
-        symbol(op)?.declarations?.some(ts.isParameter))) return;
+    if (!native && !local && ts.isIdentifier(op)) {
+      const key = symbol(op), defs = writes.get(key) || [];
+      if (/^(?:fetch|fetchWithRetry|axios)$/.test(method) &&
+          (defs.length || key?.declarations?.some(ts.isParameter))) return;
+      if (stubs.has(key)) return;
+    }
+    if (method === "fetch" && fetchChanged) return;
     if (changed.has(symbol(receiver))) return;
     const config = resolve(single(receiver, env), env);
     const constructed = config && ts.isCallExpression(config) && name(config.expression) === "create" &&
@@ -423,14 +589,14 @@ function scan(text) {
     if (HTTP_VERB.test(method) && !constructed &&
         !/(?:client|http|axios|request|api|exa)/i.test(receiverName)) return;
     const first = call.arguments[0];
-    const paths = ["path", "url", "endpoint"].map(key => prop(first, key, env)).filter(Boolean);
+    const paths = injected ? [] :
+      ["path", "url", "endpoint"].map(key => prop(first, key, env)).filter(Boolean);
     if (paths.length > 1) return;
     const option = paths[0];
     const target = option || first;
     const url = value(target, env);
-    if (/\\|\/(?:\.|%2e){1,2}(?:[\/?#]|$)/i.test(url)) return;
-    if ((AUTHORITY.test(url) && /^\/research\/[^/?#\x00]+/.test(url.replace(AUTHORITY, ""))) ||
-        url.startsWith(PROVIDER + "/research/")) return target;
+    if (UNSAFE_PATH.test(url) || guarded(target, true)) return;
+    if (researchUrl(url)) return target;
     if (!/^\/research\/v\d+(?:[/?#]|$|\0)/.test(url)) return;
     const options = option ? first : call.arguments[/^(post|put|patch)$/i.test(method) ? 2 : 1];
     if (method === "fetch" || method === "fetchWithRetry") return;
@@ -465,6 +631,7 @@ function scan(text) {
     if (budget <= 0) break;
     const op = strip(call.expression), method = name(op);
     if (guarded(call)) continue;
+    registeredActions(call);
     if (sdk(op) === "method" || (["call", "apply"].includes(method) && sdk(op.expression) === "method")) {
       record(ts.isPropertyAccessExpression(op) ? op.name : op, "sdk");
       continue;
@@ -473,18 +640,29 @@ function scan(text) {
     const target = request(call, NO_ENV);
     if (target) record(target, "http");
     const fn = functions.get(symbol(op));
-    if (!fn || !requests.has(fn) || MOCK.test(method) || fn.parameters.length > 16 ||
-        call.arguments.length > 16 || requests.get(fn).length > 16) continue;
+    if (!fn || MOCK.test(method) || fn.parameters.length > 16 || call.arguments.length > 16) continue;
+    // Potential callbacks, including unrelated loggers, have their own cap.
+    const sinks = [requests.get(fn), callbacks.get(fn)].filter(group => group && group.length <= 16).flat();
+    if (!sinks.length) continue;
     const env = new Map();
     fn.parameters.forEach((p, i) => {
       if (call.arguments[i] && ts.isIdentifier(p.name)) env.set(symbol(p.name), call.arguments[i]);
     });
-    for (const sink of requests.get(fn)) {
-      if (!guarded(sink) && request(sink, env)) {
-        const arg = call.arguments.find(a => /^\/research\//.test(value(a, env).replace(AUTHORITY, ""))) ||
+    for (const sink of sinks) {
+      if (guarded(sink)) continue;
+      const resolved = request(sink, env);
+      if (resolved) {
+        const arg = env.get(symbol(resolved)) || call.arguments.find(a => {
+          const url = value(a, env);
+          // The validated URL may span several arguments. Its prefix alone
+          // need not include the route version or task identifier.
+          return researchUrl(url) || url.replace(AUTHORITY, "").startsWith("/research/");
+        }) ||
           call.arguments.map(a => prop(a, "endpoint", env) || prop(a, "path", env) ||
             prop(a, "url", env)).find(Boolean);
-        if (arg) record(arg, "http");
+        if (arg && !guarded(arg, true)) record(arg, "http");
+        else if (!arg && env.has(symbol(sink.expression)) && fetchBinding(strip(sink.expression), env))
+          record(resolved, "http");
       }
     }
   }

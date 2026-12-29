@@ -196,3 +196,166 @@ test("use the JavaScript SDK method set only", () => {
     clear(client + "c.research." + op + "(data)");
   clear("from exa_py import Exa\nservice = Exa()\nservice.research.cancel(id)");
 });
+
+test("REST registration identifies the provider of a specific action list", () => {
+  const setup = 'import { registerHttpProvider as install } from "./network";\n' +
+    'const routes = [{ action: "lookup", method: "GET",\n' +
+    '  url: "/research/v2/jobs" }] as const;\n';
+  const run = 'install({ providerId: "exa", actions: routes });';
+  check(setup + run, "http", 3);
+  check(setup + 'const actions = routes; install({ integrationId: "exa", actions });', "http", 3);
+  clear(
+    setup + 'const exa = routes;',
+    setup + 'install({ providerId:"exa", actions:[] }); install({ providerId:"other", actions:routes });',
+    setup + run.replace('"exa"', '"exa-preview"'),
+    setup + run.replace('actions:', '...options, actions:'),
+    setup + run.replace('actions:', 'baseURL: "https://api.exa.ai.example.org", actions:'),
+    setup + run.replace('actions:', 'origin: host, actions:'),
+    setup.replace("url:", 'host: "other.example", url:') + run,
+    setup.replace("url:", 'path: "/alternate", url:') + run,
+    setup.replace("url:", 'deprecated: true, url:') + run,
+    setup.replace("url:", 'description: "Do not call this endpoint", url:') + run,
+    setup.replace("url:", '// Retired\n  url:') + run,
+    setup.replace('"GET"', 'verb') + run,
+    setup.replace("v2/jobs", "v2/../current") + run,
+    setup.replace("./network", "./mocks/network") + run,
+    setup.replace("registerHttpProvider", "printHttpProvider") + run,
+    setup + 'const copy = routes; copy[0].url = "/live";' + run,
+    setup + 'function preview(install) { ' + run + ' }',
+    setup + '// Do not use this example\n' + run
+  );
+});
+
+test("service base URL imports use the exported binding and exact provider key", () => {
+  const setup = 'import { serviceBaseUrls as services } from "./network";\n' +
+    'const root = services["exa"];\n';
+  const run = 'fetch(root + "/research/v2/jobs")';
+  check(setup + run, "http", 3);
+  check(setup + 'function load(send, url) { return send(url); }\n' +
+    'load(fetch, root + "/research/v2/jobs");', "http", 4);
+  check(setup.replace("serviceBaseUrls", "API_PROVIDER_BASE_URLS") +
+    'function read(opts) { const send = opts.fetchFn ?? fetch;\n' +
+    '  return send(`${root}/research/v2/jobs`); }', "http", 4);
+  clear(
+    setup.replace("serviceBaseUrls", "links") + run,
+    setup.replace("serviceBaseUrls", "serviceBaseUrlsBackup") + run,
+    setup.replace("./network", "./fixtures/network") + run,
+    setup.replace("import", "import type") + run,
+    setup.replace('"exa"', '"exaProxy"') + run,
+    setup + 'const table = services; table.exa = elsewhere; ' + run,
+    setup + 'Object.assign(services, {exa: elsewhere}); ' + run,
+    setup + 'function load(root) { return ' + run + '; }',
+    setup + 'function load(opts) { const request = opts.fetch ?? log; request(root + "/research/v2") }',
+    setup + run.replace('root +', 'root + ".example.org" +'),
+    setup + run.replace("v2/jobs", "v2/%2e%2e/live"),
+    setup + run.replace("v2/jobs", "v2preview"),
+    setup + '// This method is deprecated\n' + run
+  );
+});
+
+test("fetch aliases require a native binding or explicit native fallback", () => {
+  const run = 'send(origin + "/research/v1")';
+  const relay = 'function read(send, url) { return send(url); }\n';
+  const forward = 'read(fetch, origin + "/research/v1");';
+  check(base + 'const send = fetch;\n' + run, "http", 3);
+  check(base + relay + forward, "http", 3);
+  check(base + 'function run(send, note, url) { return send(url); }\n' +
+    'run(fetch, origin + "/research/v1/note",\n  origin + "/research/v1/jobs")', "http", 4);
+  check(base + 'function read(send) {\n  return ' + run + '; }\nread(fetch);', "http", 3);
+  clear(
+    base + relay + forward.replace("fetch", "logger"),
+    base + 'function read(send) { return ' + run + '; }',
+    base + 'function read(options, fetch) { const send = options.fetch ?? fetch; ' + run + '; }',
+    base + 'const send = fallback ?? fetch; ' + run,
+    base + 'function read(opts) { opts.fetch = logger; const send = opts.fetch ?? fetch; ' + run + '; }',
+    base + 'const send = fetch; globalThis.fetch = logger; ' + run,
+    base + 'let send = fetch; send = logger; ' + run,
+    base + 'const send = fetch; send("/research/v1", {baseURL: origin})',
+    base + 'const send = fetch; send(\n// Retired\norigin + "/research/v1");',
+    base + 'const send = fetch; ' + run + ' // Do not use this request'
+  );
+});
+
+test("polyfills, wrappers and CommonJS request clients preserve an explicit URL", () => {
+  const run = 'fetch(origin + "/research/v1")';
+  for (const replacement of ['require("node-fetch")', 'fetch.bind(globalThis)', 'wrap(fetch)', 'customFetch'])
+    check(base + 'globalThis.fetch = ' + replacement + ';\n' + run, "http", 3);
+  for (const op of ["request", "sendRequest", "requestJson", "postJson", "httpRequest"]) {
+    const call = op + '({method:"POST", url:origin + "/research/v1"})';
+    for (const init of ['require("request-promise")', 'require("./transport")', 'runtime.client'])
+      check(base + 'const ' + op + ' = ' + init + ';\n' + call, "http", 3);
+    clear(base + 'const ' + op + ' = require("./mocks/transport");\n' + call,
+          base + 'const ' + op + ' = logger;\n' + call);
+  }
+  clear(base + 'globalThis.fetch = jest.fn();\n' + run,
+        base + 'globalThis.fetch = console.log;\n' + run);
+});
+
+test("only warnings about the request apply to a URL argument", () => {
+  const example = base + 'const api = axios.create({ baseURL: origin });\n' +
+    'api.post("/research/v1", // ';
+  const end = '\n  data);';
+  check(example + 'never send PII in the query' + end, "http", 3);
+  check(example + 'Do not use a real password' + end, "http", 3);
+  check(example + 'Do not send API keys' + end, "http", 3);
+  clear(example + 'never send this request' + end, example + 'retired' + end,
+        example + 'never call the Exa Research API' + end);
+});
+
+test("explicit provider helpers retain unversioned routes", () => {
+  check('fetch(getBaseUrl("exa") + "/research/tasks")', "http", 1);
+  clear('fetch(getBaseUrl("other") + "/research/tasks") // exa',
+        'import { BASE_URLS } from "./urls"; fetch(BASE_URLS.exa + "/research/v2preview")');
+});
+
+test("deletion, helper writes, testing modules and callback reassignment invalidate bindings", () => {
+  const setup = 'import { BASE_URLS as services } from "./urls";\n';
+  const run = 'fetch(services.exa + "/research/v1")';
+  const rewrite = 'function change(table) { table.exa = alternate; }\n';
+  check(setup + rewrite + 'change(other);\n' + run, "http", 4);
+  clear(setup + 'delete services.exa; ' + run,
+        setup + rewrite + 'change(services); ' + run,
+        setup + 'const edit = t => Object.assign(t, {exa: alternate}); edit(services); ' + run,
+        setup.replace("./urls", "some-sdk/testing") + run,
+        base + 'function run(send, url) { send = logger; send(url) } run(fetch, origin + "/research/v1")');
+});
+
+test("helpers can normalize path parameters and assemble a URL from several arguments", () => {
+  check(base + 'function load(path) { path = path.trim(); return fetch(origin + path); }\n' +
+    'load("/research/v1")', "http", 3);
+  check(base + 'function load(prefix, id) { return fetch(prefix + id); }\n' +
+    'load(origin + "/research/", "v1")', "http", 3);
+  clear(base + 'function load(prefix, id) { return fetch(prefix + id); }\n' +
+    'load(origin + "/research/", "../active")');
+});
+
+test("formatting and model notes next to a URL concern other subjects", () => {
+  const api = base + 'const api = axios.create({baseURL: origin});\n';
+  check(api + 'api.post("/research/v1", // retired models return 400\n  body)', "http", 3);
+  check(api + 'api.post(\n  // removed the trailing slash\n  "/research/v1", body)', "http", 5);
+  clear(api + 'api.post(\n  // This endpoint is retired\n  "/research/v1", body)');
+});
+
+test("a reconfigured HTTP client still sends the explicit destination", () => {
+  const setup = base + 'let request = require("request");\n';
+  const run = 'request({method: "POST", url: origin + "/research/v1"})';
+  check(setup + 'request = request.defaults({json: true});\n' + run, "http", 4);
+  check(setup + 'request = withMetrics(request);\n' + run, "http", 4);
+  clear(setup + 'request = logger;\n' + run);
+});
+
+test("non-HTTP callback counts do not affect a separate HTTP call in the same method", () => {
+  const sample = base + 'class Reader { root = origin; request(path, report) {\n' +
+    'report(path);'.repeat(18) + '\nreturn fetch(this.root + path); }\n' +
+    'read() { return this.request("/research/v1", logger); } }';
+  check(sample, "http", 5);
+  clear(sample.replace("api.exa.ai", "other.example"));
+});
+
+test("direct fetch keeps object targets and conditional error notes", () => {
+  check(base + 'fetch({ url: origin + "/research/tasks" })', "http", 2);
+  check(base + 'fetch(origin + "/research/v1", // HTTP 410 for expired IDs\n  options)', "http", 2);
+  check(base + 'fetch(origin + "/research/v1", // no longer available in compact mode\n  options)', "http", 2);
+  clear(base + 'function load(send, path) { path = elsewhere; send(path); }\n' +
+    'load(fetch, origin + "/research/v1")');
+});
