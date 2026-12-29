@@ -41,6 +41,8 @@ RULES = {"exa": EXA, "slack": SLACK}
 # Consume complete URLs first. Never count a path or query on the wrong host.
 URL = r"""(?i:https?://|//)[^\s<>`'"「」『』《》〈〉【】“”‘’。，、；：！？（）]+"""
 DEFAULT_PORT = {"https:": ":443", "http:": ":80"}
+# Kana, Han or Hangul can immediately follow a URL in prose.
+TRAILING_PROSE = re.compile(r"[…—\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3][^/]*")
 RELATIVE = (r"(?<![\w./:-])/[A-Za-z0-9._~{}$*-]+(?:/[A-Za-z0-9._~{}$*-]+)*"
             r"""(?:/(?=$|[\s?#<>`'"\])」』》〉】”’。，、；：！？）]))?(?![\w/])""")
 SENTENCE_BREAK = re.compile(r"[\n。！？]|[.?!]\s+")
@@ -186,6 +188,10 @@ def _mentions(text, rule, context):
             if not sep or authority.lower().removesuffix(port) != rule.host:
                 continue
             path = "/" + suffix
+            # Only split after an exact endpoint, never inside a host or a child path.
+            if (not rule.path.endswith("/*") and path.startswith(rule.path)
+                    and TRAILING_PROSE.fullmatch(path, len(rule.path))):
+                path = rule.path
         if rule.matches_path(path):
             # Only emit the configured path or a short public Exa path template.
             safe_path = rule.path
