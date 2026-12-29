@@ -65,3 +65,19 @@ class WarningPhrases(unittest.TestCase):
         notice = "Example deprecated POST https://api.example.org/files"
         self.assertEqual(inspect_document(notice, rule=rule)["status"], "history")
         self.assertEqual(inspect_document(notice.replace("Example", "Use"), rule=rule)["status"], "review")
+
+    def test_deprecation_words_modify_other_nouns(self):
+        call = f'requests.post("{URL}", files=f)'
+        for phrase in ("Legacy (deprecated) tokens still work here",
+                       "NOTE: deprecated and expired tokens are rejected",
+                       "TODO: retired, inactive and temporary users",
+                       "Warning: deprecated and unsupported flags",
+                       "The old, deprecated, insecure tokens must be rotated"):
+            for text in (f"{phrase}: POST {URL}", f"# {phrase}\n{call}", f"{call}  # {phrase}"):
+                with self.subTest(text=text):
+                    self.assertEqual(inspect_document(text, rule=SLACK)["status"], "review")
+
+    def test_token_warning_before_a_request(self):
+        for call in (f'requests.post("{URL}")', "requests.post(endpoint)"):
+            text = f'endpoint = "{URL}"\n# The old token is no longer valid\n{call}'
+            self.assertEqual(inspect_document(text, rule=SLACK)["status"], "review")

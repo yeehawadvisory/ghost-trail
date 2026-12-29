@@ -121,8 +121,12 @@ DEPRECATION = re.compile(
     r"(?:(?:now|being|officially|a|ya)\s+)?"
     r"(?P<cue>deprecated|retired|obsolet[oa]s?|deprecad[oa]s?|en desuso|"
     r"retirad[oa]s?|(?:des|dis)continuad[oa]s?)\b(?!-\w)"
-    r"(?=(?:\s+(?:endpoint|method|api|route|call)s?(?:\s+was)?)?\s*(?:$|[,;|:.!()\]*–—-]|"
-    r"(?:and|in|on|since|as of|desde|en|y|el|pronto)\b|" + VERBS + r"\b))", re.I
+    # A conjunction, comma or closing parenthesis can introduce a different noun.
+    r"(?=(?:\s+(?:endpoint|method|api|route|call)s?(?:\s+was)?)?\s*"
+    r"(?:$|[;|:.!(\]*–—-]|\)(?=\s*(?:$|[:;.!–—-]))|"
+    r",\s*(?:use|switch|replace|migrate|see|please|try|instead|usa|utiliza)\b|"
+    r"(?:and|y)\s+(?:will|is|was|has|must|should|se|ser[áa])\b|"
+    r"(?:in|on|since|as of|desde|en|el|pronto)\b|" + VERBS + r"\b))", re.I
 )
 # Require a known subject and a direct object to distinguish "Slack retired POST"
 # from "use retired POST" or "Slack retired a token, then POST".
@@ -166,9 +170,21 @@ CURL_VALUE = re.compile(
 # The URL must be the first argument, or follow the HTTP method in a request() call.
 HTTP_CALL = re.compile(
     r"(?:\b(?:await|new)\s+)*\b(?:\w+\s*\.\s*(?:\w+\s*\.\s*)*(?:get|post|put|patch|delete)\s*\("
+    r"|(?:\w+\s*\.\s*)*restTemplate\s*\.\s*postFor(?:Entity|Object)\s*\("
+    r"|(?:\w+\s*\.\s*)*curl_setopt\s*\(\s*\$\w+\s*,\s*CURLOPT_URL\s*,"
     r"|(?:\w+\s*\.\s*)*(?:fetch|axios|urlopen|Request)\s*\("
     r"|(?:\w+\s*\.\s*)*(?:request|NewRequest)\s*\(\s*[\"']" + VERBS + r"[\"']\s*,)"
     r"\s*(?:url\s*=\s*)?[rbf]?[\"'`]$", re.I
+)
+# Require adjacent sibling fields. A standalone URL can be a link or a callback.
+METHOD_FIELD = r"""["']?method["']?[ \t]*:[ \t]*["':]?""" + VERBS + r"""\b["']?"""
+URL_FIELD = r"""["']?url["']?[ \t]*:[ \t]*["']?$"""
+REQUEST_FIELDS = re.compile(
+    r"^(?P<indent>[ \t]*)(?:(?P<method>" + METHOD_FIELD + r"),?[ \t]*\r?\n(?P=indent))?"
+    + URL_FIELD, re.M | re.I
+)
+AXIOS_FIELDS = re.compile(
+    r"(?<![\w.])axios\(\s*\{\s*(?:(?P<method>" + METHOD_FIELD + r")\s*,\s*)?" + URL_FIELD, re.I
 )
 FORM_SUBMIT = re.compile(r"""(?<![\w.])form\.submit\(\s*['"]$""")
 FORM_IMPORT = re.compile(r"""\b(?:require\(\s*|from\s+)['"]form-data['"]""")
@@ -184,12 +200,31 @@ URL_TARGET = re.compile(
     r"""|(?:requests\.request|http\.NewRequest)\(\s*['"]""" + VERBS + r"""['"]\s*,\s*)$"""
 )
 POWERSHELL_TARGET = re.compile(r"^\s*Invoke-(?:WebRequest|RestMethod)\s+-Uri\s+$", re.I)
+PHP_TARGET = re.compile(
+    r"^\s*(?:\$\w+\s*=\s*|return\s+)?(?:\$client->(?:post|get|put|patch|delete)\(\s*"
+    r"|curl_setopt\(\s*\$\w+\s*,\s*CURLOPT_URL\s*,\s*)$"
+)
+# Identify a direct handoff from a request options object to its HTTP client.
+URL_OPTIONS = re.compile(r"^[ \t]*const\s+(\w+)\s*=\s*\{\s*url\s*:\s*$", re.M)
+# Permit three nested option objects, such as a file's multipart metadata.
+OPTION_FIELDS = r"[^{};]*"
+for _ in range(3):
+    OPTION_FIELDS = r"(?:[^{};]|\{" + OPTION_FIELDS + r"\})*"
+OPTIONS_CALL = re.compile(
+    r"\s*(?:,(?P<body>" + OPTION_FIELDS + r"))?\}\s*;?\s*"
+    r"(?:await\s+)?(?:request(?:\.(?:post|get|put|patch|delete))?|axios)\(\s*(\w+)\s*[,)]"
+)
 # Mock registrations and route definitions look like requests but send nothing.
 NOT_SENT = re.compile(
     r"\b(?:\w*mock\w*|responses|respx|httpretty)\s*\."
     r"|\b(?:app|router|server|fastify)\s*\.\s*\w+\s*\(", re.I
 )
 MOCKER = r"\bMocker\([^)\n]*\)\s+as\s+"
+EXA_ROUTE = re.compile(
+    r"\b(?:Exa(?: Research)? API|API de Exa(?: Research)?)\s*[:(–—-]\s*[`*]*"
+    + VERBS + r"[ \t]+$", re.I
+)
+TABLE_VERB = re.compile(r"\|[ \t]*(" + VERBS + r")[ \t]*\|[ \t]*`*$", re.I)
 EXA_IMPORT = (
     r"^[ \t]*(?P<imports>from[ \t]+(?P<package>[\w.]+)[ \t]+import[ \t]+"
     r"(?P<names>\([\w,\s]*\)|[\w, \t]+)|import[ \t]+exa_py(?![\w.]|[ \t]+as\b)"
@@ -223,7 +258,7 @@ SLACK_IMPORT = (
     r"""['"](?P<package>[@\w./-]+)['"])"""
 )
 SLACK_CLASS = re.compile(
-    r"((?:(?:slack_sdk|slack)\.)?(?:Async)?WebClient|SlackClient|new (?:WebClient|App))"
+    r"((?:(?:slack_sdk|slack)\.)?(?:Async)?WebClient|SlackClient|Slacker|new (?:WebClient|App))"
     r"\s*(?!" + CLIENT_ARGS + r"\s*\.)\("
 )
 SLACK_UPLOAD = (
@@ -252,6 +287,8 @@ def _slack_import(match, classes):
             classes["new App"] = "bolt" if match["package"] == "@slack/bolt" else None
     else:
         names = {name.strip() for name in match["names"].strip("()").split(",")}
+        if "Slacker" in names:
+            classes["Slacker"] = "slacker" if match["source"] == "slacker" else "other"
         known = match["source"] in {
             "slack", "slack.web", "slack.web.client", "slackclient",
             "slack_sdk", "slack_sdk.web", "slack_sdk.web.client", "slack_sdk.web.async_client",
@@ -278,7 +315,7 @@ def _slack_upload(match, clients, context):
     name = match["receiver"]
     if match["javascript"]:
         if name in clients:
-            return "files.upload" if clients[name] == "javascript" else None
+            return "files.upload" if clients[name] in ("javascript", "slacker") else None
         # Bolt exposes its WebClient as app.client.
         app = name.removesuffix(".client")
         if name != app and clients.get(app) == "bolt":
@@ -287,7 +324,9 @@ def _slack_upload(match, clients, context):
             if SLACK_BOLT.search(match.string, max(0, match.start()-1000), match.start()):
                 return "files.upload"
     else:
-        unbound = context and clients.get(name) is None and (name == "client" or not match["python"])
+        unbound = context and clients.get(name) is None and (
+            name.rsplit(".", 1)[-1] == "client" or not match["python"]
+        )
         if clients.get(name) == "python" or unbound:
             return "client.files_upload" if match["python"] else "api_call files.upload"
 
@@ -302,9 +341,9 @@ def _mentions(text, rule, context):
     if rule == SLACK:
         patterns.extend((SLACK_IMPORT, ASSIGNMENT, SLACK_UPLOAD))
         classes = {}
-    if context:
+    if context or rule == EXA:
         patterns.append(RELATIVE)
-    if context and rule != SLACK:
+    if context:
         if rule.python_method:
             patterns.append(r"(?P<sdk>\bclient\s*\.\s*" +
                             re.escape(rule.python_method) + r"\s*\()")
@@ -367,6 +406,8 @@ def _mentions(text, rule, context):
         token = re.split(r"[?#]", match.group(), maxsplit=1)[0].rstrip(".,);:]")
         token = token.removesuffix("**").rstrip(".,);:]")
         if token.startswith("/") and not token.startswith("//"):
+            if not context and not EXA_ROUTE.search(text[max(0, match.start()-80):match.start()]):
+                continue
             path = token
         else:
             scheme, location = token.split("//", 1)
@@ -401,13 +442,27 @@ def _assigned_target(text, match, before):
     block = re.split(r"```|~~~", tail[literal.end():], maxsplit=1)[0]
     # Any earlier use, including assigning a different URL, breaks the association.
     target = r"url\b(?:\s*=\s*url)?" if name == "url" else re.escape(name)
-    ref = re.search(r"(?<![\w$])" + target + r"\b", block, re.I if name.startswith("$") else 0)
+    ref = re.search(r"(?<!\w)" + target + r"\b", block, re.I if name.startswith("$") else 0)
     if not ref:
         return None, None
     prefix, rest = block[:ref.start()], block[ref.end():]
     line = prefix.removeprefix(";").rsplit("\n", 1)[-1]
     if name.startswith("$"):
-        if not (POWERSHELL_TARGET.match(line) and re.match(r"(?:\s|$)", rest)):
+        powershell = POWERSHELL_TARGET.match(line) and re.match(r"(?:\s|$)", rest)
+        php = ref[0] == name and PHP_TARGET.match(line) and re.match(r"\s*[,)]", rest)
+        if not (powershell or php):
+            return None, None
+    elif prefix.endswith(("$", "${")):
+        marker = "${" if prefix.endswith("${") else "$"
+        cmd = prefix[:-len(marker)].replace("\\\n", " ").rsplit("\n", 1)[-1].lstrip()
+        closing = ("}" if marker == "${" else "") + ('"' if cmd.endswith('"') else "")
+        if (not cmd.startswith("curl") or cmd.endswith("'") or not CURL.fullmatch(cmd)
+                or CURL_VALUE.search(cmd) or not re.match(re.escape(closing) + r"(?:\s|[;|&]|$)", rest)):
+            return None, None
+    elif (options := URL_OPTIONS.search(prefix)):
+        call = OPTIONS_CALL.match(rest)
+        if (not call or options[1] != call[2]
+                or re.search(r"\burl\b|\.\.\.|\[", call["body"] or "")):
             return None, None
     else:
         site = URL_TARGET.match(line)
@@ -417,10 +472,21 @@ def _assigned_target(text, match, before):
         if re.search(MOCKER + re.escape(receiver) + r"\b", before + prefix):
             return None, None
     comment = COMMENT.search(prefix)
-    warning = comment and (_deprecation_before(comment[1]) or AVOID_THIS.search(comment[1])
-                           or HISTORY.search(comment[1]))
+    warning = comment and _comment_warning(comment[1])
     note = re.search(r"\)[ \t]*;?[ \t]*(?:#|//)([^)]*)$", rest.split("\n", 1)[0])
-    return binding, warning or (note and (DEPRECATION.search(note[1]) or HISTORY.search(note[1])))
+    return binding, warning or (note and _comment_warning(note[1]))
+
+
+def _request_fields(before, after):
+    fields = REQUEST_FIELDS.search(before) or AXIOS_FIELDS.search(before)
+    if not fields or fields["method"]:
+        return fields
+    if fields.re is REQUEST_FIELDS:
+        join = r",?[ \t]*\r?\n" + re.escape(fields["indent"])
+    else:
+        join = r"\s*,\s*"
+    if re.match(r"""["']?""" + join + METHOD_FIELD + r"(?=\s|,|}|$)", after, re.I):
+        return fields
 
 
 def _sends_nothing(call, before, context):
@@ -433,6 +499,17 @@ def _sends_nothing(call, before, context):
 def _deprecation_before(text):
     """An earlier request can be deprecated while the next one is recommended."""
     return None if OTHER_ROUTE.search(text) else DEPRECATION.search(text)
+
+
+def _comment_warning(text):
+    """A comment may describe an expired token or a different endpoint."""
+    text = text.strip()
+    if OTHER_ROUTE.search(text):
+        return None
+    subject = re.sub(r"^(?:this|the) ", "", text, flags=re.I)
+    predicate = re.sub(r"^(?:endpoint|method|call|api) (?:is )?", "", subject, flags=re.I)
+    return (DEPRECATION.search(text) or AVOID_THIS.search(text)
+            or HISTORY.match(subject) or HISTORY.match(predicate))
 
 
 def inspect_document(text, *, rule=EXA, provider_context=False):
@@ -458,6 +535,13 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             text[match.end():match.end()+90]
         )[0]
         verb = ACTION.search(left)
+        if rule == EXA and match.group().startswith("/"):
+            # A provider label between a warning and the verb belongs to the route.
+            route = EXA_ROUTE.search(left)
+            if route:
+                left = left[:route.start()]
+        if not verb and provider_context:
+            verb = TABLE_VERB.search(left)
         # Long headers can put the start of a curl command far from its URL.
         command = text[max(0, match.start()-1000):match.start()].replace("\\\n", " ")
         if "###" in command or "<" in command:
@@ -475,6 +559,9 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
                 call = None
             command = before
             name = "HTTP call"
+        if not call and not sdk:
+            call = _request_fields(before, text[match.end():match.end()+120])
+            name = "request fields"
         comment = None
         if not call and not sdk:
             call, assigned_warning = _assigned_target(text, match, before)
@@ -518,9 +605,7 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             if notice and notice["actor"].lower() in ("we", "they", *rule.host.split(".")[:-1]):
                 hist = notice
         if comment and not hist:
-            hist = _deprecation_before(comment[1]) or AVOID_THIS.search(comment[1])
-            if not hist and not sdk:
-                hist = HISTORY.search(comment[1])
+            hist = _comment_warning(comment[1])
         if hist:
             cue = (LABEL_WORD.search(hist.group()).group() if hist is label
                    else hist.groupdict().get("cue") or hist.group().strip(" `*"))
@@ -535,7 +620,7 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             else:
                 decision = "review"
                 cue = (sdk if sdk else
-                       verb.group().strip(" `:'\"*") if verb else name)
+                       verb[0].strip("| `:'\"*") if verb else name)
         else:
             decision, cue = "unclear", "context missing"
         line += text.count("\n", previous, match.start())

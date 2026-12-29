@@ -55,13 +55,13 @@ Choose `exa` or `slack`, `en` or `es`, and `--mode lite` (default) or `--mode au
 
 ## What the checker recognizes
 
-Built-in rules cover Exa Research and [Slack file uploads](https://docs.slack.dev/changelog/2024-04-a-better-way-to-upload-files-is-here-to-stay/). Ghost Trail checks full URLs, including those passed to curl, `requests`, `fetch` and `axios`. It can follow a complete URL assigned to a variable when the first nearby use passes it to a supported HTTP client. It reads retirement warnings in English and Spanish.
+Built-in rules cover Exa Research and [Slack file uploads](https://docs.slack.dev/changelog/2024-04-a-better-way-to-upload-files-is-here-to-stay/). Ghost Trail checks full URLs, including those passed to curl, `requests`, `fetch` and `axios`. It can follow a complete URL assigned to a variable when the first nearby use passes it to a supported HTTP client. It also checks adjacent method and URL fields in request examples. It reads retirement warnings in English and Spanish.
 
 For Exa SDK calls such as `research.create()`, `research.create_task()` and `research.createTask()`, include the import and client setup. Ghost Trail recognizes `Exa` and `AsyncExa` from `exa_py` and the default `Exa` import from `exa-js` with `new Exa(...)`. It also follows direct assignments such as `jobs = client.research`.
 
 For Slack, include the client setup so Ghost Trail can identify `files_upload`, `api_call("files.upload", ...)` and `files.upload` in Python and JavaScript. Some snippets omit the import. Nearby Slack API or Slack Bolt wording can help identify those calls.
 
-For a file about one provider, add `--context` to include relative paths and selected SDK calls without a visible client setup. For another API, save a rule such as `{"host":"api.example.org","path":"/v1/shipments"}` in `rule.json` and run `python3 -m ghost_trail check --rule rule.json guide.md`. A trailing `/*` matches descendants.
+A relative route labeled directly with the Exa API name, such as `Exa API: POST /research/v1`, can identify the provider. For a file about one provider, add `--context` to include relative paths and selected SDK calls without a visible client setup. For another API, save a rule such as `{"host":"api.example.org","path":"/v1/shipments"}` in `rule.json` and run `python3 -m ghost_trail check --rule rule.json guide.md`. A trailing `/*` matches descendants.
 
 Ghost Trail reads text. It never runs example code or calls the endpoints it finds. It can miss indirect aliases, URLs assembled from fragments and calls hidden in another file. It may not connect a warning in an earlier paragraph to the code below it. A wrapper can scan clear while the script it invokes needs review.
 

@@ -95,3 +95,17 @@ class SlackClients(unittest.TestCase):
         text = ("from slack_sdk import WebClient\nclient = WebClient()\n"
                 "# The old token is no longer valid\nclient.files_upload(file=path)")
         self.assertEqual(inspect_document(text, rule=SLACK)["status"], "review")
+
+    def test_qualified_client_with_provider_context(self):
+        for call in ("app.client.files_upload(file=path)", "self.client.files_upload(file=path)",
+                     "service.client.files_upload(file=path)", "app.web.client.files_upload(file=path)",
+                     'slack.web.client.api_call("files.upload", files=f)'):
+            with self.subTest(call=call):
+                result = inspect_document(call, rule=SLACK, provider_context=True)
+                self.assertEqual(result["status"], "review")
+                self.assertEqual(inspect_document(call, rule=SLACK)["status"], "clear")
+
+    def test_slacker_client_identity(self):
+        code = "from slacker import Slacker\nteam = Slacker(token)\nteam.files.upload(path)"
+        self.assertEqual(inspect_document(code, rule=SLACK)["status"], "review")
+        self.assertEqual(inspect_document(code.replace("from slacker", "from other"), rule=SLACK)["status"], "clear")
