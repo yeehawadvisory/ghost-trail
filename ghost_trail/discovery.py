@@ -9,6 +9,7 @@ from .rules import RULES, inspect_document
 
 
 SEARCH = "https://api.exa.ai/search"
+MAX_CHARACTERS = 25_000
 QUERIES = {
     "exa": {
         "en": "How do I start a background research task with Exa and retrieve the report?",
@@ -35,7 +36,7 @@ def request_body(provider, language, mode):
         "query": QUERIES[provider][language],
         "type": mode,
         "numResults": 5,
-        "contents": {"text": {"maxCharacters": 10000}},
+        "contents": {"text": {"maxCharacters": MAX_CHARACTERS}},
     }
 
 
@@ -60,9 +61,11 @@ def review_results(data, provider):
         item = item if isinstance(item, dict) else {}
         url = public_url(item.get("url"))
         text = item.get("text")
+        if isinstance(text, str):
+            text = text[:MAX_CHARACTERS]
         status = "unavailable"
         if url and isinstance(text, str) and text.strip():
-            result = inspect_document(text[:10000], rule=RULES[provider])
+            result = inspect_document(text, rule=RULES[provider])
             status = result["status"]
         rows.append({"rank": rank, "url": url, "status": status})
 
