@@ -109,3 +109,14 @@ class SlackClients(unittest.TestCase):
         code = "from slacker import Slacker\nteam = Slacker(token)\nteam.files.upload(path)"
         self.assertEqual(inspect_document(code, rule=SLACK)["status"], "review")
         self.assertEqual(inspect_document(code.replace("from slacker", "from other"), rule=SLACK)["status"], "clear")
+
+    def test_provider_context_with_local_imports(self):
+        for module, cls, call in (
+            ("myapp.slack", "SlackClient", 'client.api_call("files.upload", file=f)'),
+            (".slack", "WebClient", "client.files_upload(file=f)"),
+            ("project.clients", "AsyncWebClient", "await client.files_upload(file=f)"),
+        ):
+            with self.subTest(cls=cls):
+                text = f"from {module} import {cls}\nclient = {cls}(token)\n{call}"
+                self.assertEqual(inspect_document(text, rule=SLACK)["status"], "clear")
+                self.assertEqual(inspect_document(text, rule=SLACK, provider_context=True)["status"], "review")

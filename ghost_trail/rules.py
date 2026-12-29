@@ -324,10 +324,9 @@ def _slack_upload(match, clients, context):
             if SLACK_BOLT.search(match.string, max(0, match.start()-1000), match.start()):
                 return "files.upload"
     else:
-        unbound = context and clients.get(name) is None and (
-            name.rsplit(".", 1)[-1] == "client" or not match["python"]
-        )
-        if clients.get(name) == "python" or unbound:
+        # A known provider can re-export clients through a local module.
+        contextual = context and (name.rsplit(".", 1)[-1] == "client" or not match["python"])
+        if clients.get(name) == "python" or contextual:
             return "client.files_upload" if match["python"] else "api_call files.upload"
 
 
