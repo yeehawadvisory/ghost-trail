@@ -55,7 +55,8 @@ HISTORY = re.compile(
     r"previously,? (?:you|we|developers|apps) (?:used|called|sent)|"
     r"^\W*(?:you|we) previously (?:used|called|sent)|"
     r"previously (?:available|supported|called|known as)|(?:was|were) previously (?:the|used)|"
-    r"(?:endpoints?|methods?|apis?(?! (?:keys?|tokens?))|calls?|routes?)\b(?:(?!\band\b)[^.,;:\n]){0,40}?"
+    r"(?:endpoints?|methods?|apis?|calls?|routes?)\s+"
+    r"(?:(?:that|which) [\w-]+ (?:uses?|calls?)\s+)?"
     r"\b(?:is|are|was|were|will be|(?:is|are) being|(?:has|have) (?:since )?been) removed|"
     # Spanish
     r"obsolet[oa]s?|deprecad[oa]s?|en desuso|retirad[oa]s?|(?:des|dis)continuad[oa]s?|"
@@ -77,17 +78,26 @@ LABEL = re.compile(
 LABEL_WORD = re.compile(MARK, re.I)
 # Another call in the same list, such as "and GET /other" before a shared "(Removed)".
 ITEM = (r"\s*(?:(?:,|&|\b(?:and|or|y|o)\b)\s*)*[`'\"*]*(?:" + VERBS + r"\s+)?[`'\"*]*"
-        r"(?:https?://[^\s`'\"]+|/[^\s`'\",]+)[`'\"*]*")
-# These describe the matched call only when they come straight after it or its list.
-REMOVED_AFTER = re.compile(
-    r"^[`'\"*)]*(?:" + ITEM + r"){0,8}[\s`'\"*)(:,|\[–—-]*(?P<cue>(?:(?:endpoint|method|api|call)\s+)?"
+        r"(?:https?://[^\s`'\"]+|/(?!/)[^\s`'\",]+)[`'\"*]*")
+# A singular verb describes only the last route. A list can share a label or plural verb.
+SINGLE_REMOVAL = (
+    r"(?:(?:endpoint|method|api|call)\s+)?"
     r"(?:(?:is|are|was|were|(?:has|have) (?:since )?been|fue|fueron|ha sido|han sido|está)\s+)?"
-    r"(?:removed|eliminad[oa]s?|se eliminó))\b", re.I
+    r"(?:removed|eliminad[oa]s?|se eliminó)"
+)
+SHARED_REMOVAL = (
+    r"(?:(?:are|were|have (?:since )?been)\s+)?removed|"
+    r"(?:(?:fueron|han sido|están)\s+)?eliminad[oa]s"
+)
+REMOVED_AFTER = re.compile(
+    r"^[`'\"*)]*(?P<others>(?:" + ITEM + r"){1,8})?[\s`'\"*)(:,|\[–—-]*"
+    r"(?P<cue>(?(others)(?:" + SHARED_REMOVAL + r")|" + SINGLE_REMOVAL + r"))\b", re.I
 )
 # The target of an assignment is a name, so "retired = requests.post(" is not a warning.
 ASSIGN = re.compile(
     r"^\s*(?:(?:const|let|var|export|final|local)\s+)?[\w.\[\]\"']+(?:\s*,\s*[\w.\[\]\"']+)*"
-    r"(?:\s*:[^=\n]*)?\s*(?::=|[|+]?=)\s*(?:\$\(|`)?\s*$"
+    r"(?:\s*:\s*[\w.]+(?:\[[\w.\[\], '\"|]+\])?(?:\s*\|\s*[\w.]+)*)?"
+    r"\s*(?::=|[|+]?=)\s*(?:\$\(|`)?\s*$"
 )
 WARNING = re.compile(
     r"\b(?:(?:never|do not|don['’]t)\b(?:\s+(?:use|run|call|invoke|send(?: requests?)? to|submit to))?"
