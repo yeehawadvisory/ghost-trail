@@ -50,7 +50,7 @@ VERBS = r"(?:GET|POST|DELETE|PUT|PATCH)"
 # "Used to", "previously" and "removed" also appear in working instructions, such as
 # "is used to upload". Accept them only where they describe a retirement.
 HISTORY = re.compile(
-    r"\b(?:deprecated|retired|no longer (?:works|supported|available|valid|accessible)|"
+    r"\b(?:no longer (?:works|supported|available|valid|accessible)|"
     r"shut (?:down|off)|HTTP\s*410|replaced by|migrate from|"
     r"(?:you|we|they|it|this|that) used to|"
     r"(?<!be )(?<!is )(?<!are )used to (?:be|exist|accept|work(?!\s+with))|"
@@ -108,6 +108,20 @@ WARNING = re.compile(
     r"(?:us(?:es?|en|ar)|utilic(?:es?|en)|utilizar|llam(?:es?|en|ar)\s+a)"
     r"|previously\b[,:]?|(?:removed|eliminad[oa])\b)\s*"
     r"[`'\"*]*\s*(?:" + VERBS + r"\s+)?[`'\"*]*\s*$", re.I
+)
+# A retirement label can introduce a request or describe the endpoint.
+# A word inside a request argument is data, even when it looks like a label.
+DEPRECATION = re.compile(
+    r"^\W*(?:warning:\s*)?(?:(?:this|the)\s+)?(?:(?:endpoint|method|api|route|call)s?\s+)?"
+    r"(?:(?:is|was|are|were|has been|have been)\s+)?(?:now\s+)?"
+    r"(?P<cue>deprecated|retired)\b"
+    r"(?=(?:\s+(?:endpoint|method|api|route|call)s?)?\s*(?:$|[,;|:.!()\]*–—-]|"
+    r"(?:and|in|on|since|as of)\b|" + VERBS + r"\b))", re.I
+)
+# A relative path in parentheses can identify the API named in a warning.
+NAMED_NOTICE = re.compile(
+    r"\b(?:the|this)\s+(?P<cue>deprecated|retired)\s+(?:[\w.-]+\s+){0,4}"
+    r"(?:api|endpoint|method|route)\s*\(\s*[`'\"*]*$", re.I
 )
 # A comment on the line above a call, such as "# Do not use this."
 COMMENT = re.compile(r"\n[ \t]*(?:#|//)([^\n]*)\n[^\n]*$")
@@ -292,8 +306,17 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         label = (len(pieces) > 1 or match.start() <= 240) and LABEL.match(pieces[-1])
         hist = (WARNING.search(left) or HISTORY.search(left) or HISTORY.search(right)
                 or REMOVED_AFTER.search(right) or label)
+        if not hist:
+            suffix = right
+            if sdk or (call and name == "HTTP call"):
+                # Take the final closing parenthesis, unless a comment follows it.
+                tail = re.search(r"\)\s*;?\s*((?:#|//).*|[^)]*)$", right)
+                suffix = tail[1] if tail else ""
+            hist = (DEPRECATION.search(left) or DEPRECATION.search(suffix)
+                    or NAMED_NOTICE.search(left))
         if call and comment and not hist:
-            hist = HISTORY.search(comment[1]) or AVOID_THIS.search(comment[1])
+            hist = (HISTORY.search(comment[1]) or DEPRECATION.search(comment[1])
+                    or AVOID_THIS.search(comment[1]))
         if hist:
             cue = (LABEL_WORD.search(hist.group()).group() if hist is label
                    else hist.groupdict().get("cue") or hist.group().strip(" `*"))
