@@ -48,6 +48,28 @@ class PythonHttpEvidence(unittest.TestCase):
             send("https://api.exa.ai/research/input")
         """, 3, 4)
 
+    def test_required_value_can_guard_either_branch(self):
+        for default in ("None", '""'):
+            for guard in ("if token:", "if token is not None:", "if not token: return 'Missing'\nelse:",
+                          "if not token: return Failure(400)", "if not token: return 'Set a token'"):
+                with self.subTest(guard=guard, default=default):
+                    call = 'return conn.post("/research/items")'
+                    indent = "    " if guard.endswith(":") else ""
+                    doc = ("import httpx\n"
+                           "conn = httpx.Client(base_url='https://api.exa.ai')\n"
+                           f"def send(token={default}):\n" + textwrap.indent(guard, "    ")
+                           + "\n    " + indent + call)
+                    self.assertEqual(detect(doc), [{"line": len(doc.splitlines()), "kind": "http"}])
+                    self.assertEqual(inspect_document(doc)["status"], "review")
+        self.check("""
+            class Feed:
+                def __init__(self, value=None):
+                    self.value = value
+                def load(self):
+                    if self.value:
+                        httpx.Client(base_url="https://api.exa.ai").get("/research/items")
+        """, 6)
+
     def test_guarded_examples_with_required_input(self):
         for guard in ("if token is None: raise ValueError()", "if not token: return None",
                       "if token is None: return"):
