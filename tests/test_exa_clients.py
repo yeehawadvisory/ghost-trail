@@ -27,9 +27,9 @@ class ExaClients(unittest.TestCase):
 
     def test_research_methods(self):
         for setup, methods in (
-            ("from exa_py import Exa\nc = Exa()\n", ("create_task", "get_task", "poll_task")),
+            ("from exa_py import Exa\nc = Exa()\n", ("create_task", "get_task", "poll_task", "list_tasks")),
             ('import Exa, { ResearchModel } from "exa-js";\nconst c = new Exa(key);\n',
-             ("create", "createTask", "getTask", "pollTask")),
+             ("create", "createTask", "getTask", "pollTask", "listTasks")),
         ):
             for method in methods:
                 with self.subTest(method=method):
@@ -62,6 +62,8 @@ class ExaClients(unittest.TestCase):
             setup + "other.c.research.create()",
             setup + "self.c = Other()\nself.c.research.create()",
             setup + "self.c.research.create_task_v2()",
+            setup + "self.c.research.list_tasks_v2()",
+            "from other import Exa\nc = Exa()\nc.research.list_tasks()",
             "from other import Exa\nExa().research.create()",
             "import exa_py as other\nc = exa_py.Exa()\nc.research.create()",
             "from exa_py import Exa\nc = Exa().other()\nc.research.create()",

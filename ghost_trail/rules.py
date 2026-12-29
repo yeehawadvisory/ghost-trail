@@ -147,7 +147,7 @@ CONSTRUCTOR = re.compile("(" + EXA_CLASS + r")\s*(?!" + CLIENT_ARGS + r"\s*\.)\(
 RESEARCH = (
     r"(?<![\w.])(?P<research>(?:(?P<inline>" + EXA_CLASS + r")\s*" + CLIENT_ARGS + r"|"
     r"(?P<client>" + CLIENT + r"))\s*\.\s*research\s*\.\s*"
-    r"(?P<method>create|create_task|get_task|poll_task|createTask|getTask|pollTask)\s*\()"
+    r"(?P<method>create|create_task|get_task|poll_task|list_tasks|createTask|getTask|pollTask|listTasks)\s*\()"
 )
 
 
