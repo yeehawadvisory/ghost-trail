@@ -41,6 +41,7 @@ class RemovalScope(unittest.TestCase):
                 result = inspect_document(text, rule=SLACK)
                 self.assertEqual(result["status"], "history")
                 self.assertEqual(result["matches"][0]["cue"], "deprecated")
-        for name in ("retired", "removed: Response", "retired: Response"):
+        for name in ("retired", "removed: Response", "retired: Response", 'removed: "Response"',
+                     "retired: 'http.Response'", 'removed: dict[str, "Response"]'):
             with self.subTest(name=name):
                 self.assertEqual(inspect_document(f"{name} = {call}", rule=SLACK)["status"], "review")
