@@ -266,7 +266,7 @@ RESEARCH = (
 # Relative paths and imported endpoint names need additional provider evidence.
 EXAMPLE_BOUNDARY = (
     r"^[ \t]*(?P<boundary>package[ \t]+(?P<pkg>\w+)[ \t]*\r?$|"
-    r"(?:`{3,}|~{3,})[ \t]*(?P<language>[\w+-]*))"
+    r"(?:`{3,}|~{3,})(?:[ \t]*(?P<language>[\w+-]+)[ \t]*\r?$)?)"
 )
 GO_REQUEST = (
     r'(?<![\w.])(?P<go_request>(?:\w+\.){1,3}newRequest\(\s*\w+\s*,\s*'

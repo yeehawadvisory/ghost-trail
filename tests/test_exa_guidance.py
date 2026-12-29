@@ -4,6 +4,19 @@ from ghost_trail import SLACK, inspect_document
 
 
 class ExaGuidance(unittest.TestCase):
+    def test_inline_fence_preserves_the_receiver(self):
+        for setup, call, context in (
+            ("from exa_py import Exa\nexa = Exa(key)\n", "exa.research.create(q)", False),
+            ("import Exa from 'exa-js'\nconst api = new Exa(key)\n", "api.research.createTask(q)", False),
+            ("require 'exa'\nr = Exa::Client.new()\n", "r.research.get(id)", False),
+            ("", "client.research.create(query)", True),
+        ):
+            for fence in ("```", "~~~", "    ```"):
+                with self.subTest(call=call, fence=fence):
+                    text = setup + fence + call + fence.strip()
+                    hit, = inspect_document(text, provider_context=context)["matches"]
+                    self.assertEqual((hit["decision"], hit["offset"]), ("review", text.index(call)))
+
     def test_method_used_in_prose(self):
         for text in ("Use `exa.research.create` to submit a question.",
                      "Call exa.research.createTask(input) to start.",
