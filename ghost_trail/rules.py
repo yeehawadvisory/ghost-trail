@@ -613,8 +613,12 @@ def _comment_warning(text):
 def _request_notice(comment):
     # "Deprecated: password authentication" is not a warning about the call.
     note = comment.strip().rstrip(".!")
-    notice = re.split(r"[,;:.–—]\s*(?:use|switch to|migrate to|usa|utiliza)\b", note, maxsplit=1, flags=re.I)[0]
-    return DEPRECATION.fullmatch(notice) or AVOID_THIS.search(note)
+    # Only split off advice naming a replacement route. Authentication
+    # and other unrelated migration instructions can use the same verbs.
+    notice = re.split(r"[,;:.–—]\s*(?:use|switch to|migrate to|usa|utiliza)\s+[`']?/"
+                      r"(?=[a-z])", note, maxsplit=1, flags=re.I)[0]
+    return (DEPRECATION.fullmatch(notice) or AVOID_THIS.search(note)
+            or re.fullmatch(r"no longer works|(?:deprecated|retired) in v[0-9.]+", note, re.I))
 
 
 def _add_resolved(text, rule, hits):
@@ -641,7 +645,7 @@ def _add_resolved(text, rule, hits):
             warning = warning or (note and _request_notice(note[1]))
         path = _public_path(rule, request.path)
         # A relative path inside the target can already be present in context
-        # mode. Replace only that weak match, leaving other arguments alone.
+        # mode. Keep the call-site decision, leaving other arguments alone.
         relative = re.search(RELATIVE, argument)
         if relative and rule.matches_path(relative[0]):
             covered.add(request.argument + relative.start())
@@ -651,7 +655,7 @@ def _add_resolved(text, rule, hits):
             "cue": "retirement notice" if warning else "resolved request target",
         })
     if additions:
-        hits[:] = [h for h in hits if h["offset"] not in covered or h["decision"] != "unclear"]
+        hits[:] = [h for h in hits if h["offset"] not in covered]
         hits.extend(additions)
         hits.sort(key=lambda hit: hit["offset"])
 
@@ -750,7 +754,8 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         if comment and not hist:
             if sdk and rule == EXA:
                 # A longer comment may concern the token or another API.
-                hist = _request_notice(comment[1])
+                note = comment[1].strip().rstrip(".!")
+                hist = DEPRECATION.fullmatch(note) or AVOID_THIS.search(note)
             else:
                 hist = _comment_warning(comment[1])
         if hist:

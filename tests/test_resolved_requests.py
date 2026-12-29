@@ -76,6 +76,32 @@ class ResolvedRequests(unittest.TestCase):
             self.assertEqual(inspect_document(setup + note + call)["status"], "history")
             self.assertEqual(inspect_document(setup + mock + call)["status"], "clear")
 
+    def test_invalid_source_keeps_literal_scan_available(self):
+        text = '"api.exa.ai"\n :\n\x00 requests'
+        self.assertEqual(inspect_document(text)["status"], "clear")
+        example = text + "\nPOST https://api.exa.ai/research/v1"
+        self.assertEqual(inspect_document(example)["status"], "review")
+
+    def test_authentication_notes_do_not_hide_requests(self):
+        for note in ("Deprecated: use an API key instead of a token",
+                     "Deprecated, use API keys not tokens",
+                     "Retired; switch to bearer keys for auth",
+                     "deprecated: use v2 keys"):
+            for setup, call in (
+                ("from exa_py import Exa\nexa = Exa(key)\n", "exa.research.create(q)"),
+                ('host = "https://api.exa.ai"\n', 'requests.post(host + "/research/v1")'),
+            ):
+                with self.subTest(note=note, call=call):
+                    self.assertEqual(inspect_document(setup + "# " + note + "\n" + call)["status"], "review")
+                    if call.startswith("requests."):
+                        self.assertEqual(inspect_document(setup + call + "  # " + note)["status"], "review")
+
+    def test_context_reports_one_notice_per_target(self):
+        call = 'host = "https://api.exa.ai"\nrequests.post(host + "/research/v1")'
+        for note in ("deprecated in v2", "no longer works"):
+            hit, = inspect_document(call + "  # " + note, provider_context=True)["matches"]
+            self.assertEqual(hit["decision"], "history")
+
     def test_other_rules_and_document_order(self):
         for rule in (SLACK, Rule("api.example.org", "/v2/upload")):
             setup = f'const base = "https://{rule.host}";\n'

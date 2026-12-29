@@ -240,7 +240,7 @@ def _requests(tree):
 
 def resolve(text):
     """Yield call start, target start, composed URL and exclusive call end."""
-    if len(text) > 250_000 or not ("requests" in text or "httpx" in text):
+    if len(text) > 250_000 or "\0" in text or not ("requests" in text or "httpx" in text):
         return
     try:
         # Bound long operator chains before the AST compiler uses its C stack.
@@ -253,7 +253,7 @@ def resolve(text):
             warnings.simplefilter("ignore", SyntaxWarning)
             warnings.simplefilter("ignore", DeprecationWarning)
             tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, UnicodeError, tokenize.TokenError):
+    except (SyntaxError, ValueError, RecursionError, UnicodeError, tokenize.TokenError, SystemError):
         return
     starts = [0] + [m.end() for m in re.finditer(r"\r\n?|\n", text)]
     ascii_only = text.isascii()
