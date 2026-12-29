@@ -59,6 +59,10 @@ Built-in rules cover Exa Research and [Slack file uploads](https://docs.slack.de
 
 For Exa SDK calls such as `research.create()`, `research.create_task()` and `research.createTask()`, include the import and client setup. Ghost Trail recognizes `Exa` and `AsyncExa` from `exa_py` and the default `Exa` import from `exa-js` with `new Exa(...)`. It also follows direct assignments such as `jobs = client.research`.
 
+For Ruby, include `require "exa"` and the `Exa::Client.new` setup. Ghost Trail also recognizes Go requests in `package exa` and Axios calls that use an Exa API key and a named research endpoint from the same configuration. It checks the variable name without loading the key or opening a configuration file.
+
+A description of an active integration can also trigger `review`. The clues `Exa SDK description` and `Exa request description` identify prose that describes using a retired method or path. When the client setup or URL is incomplete, check the implementation before reporting a broken integration.
+
 For Slack, include the client setup so Ghost Trail can identify `files_upload`, `api_call("files.upload", ...)` and `files.upload` in Python and JavaScript. Some snippets omit the import. Nearby Slack API or Slack Bolt wording can help identify those calls.
 
 A relative route labeled directly with the Exa API name, such as `Exa API: POST /research/v1`, can identify the provider. For a file about one provider, add `--context` to include relative paths and selected SDK calls without a visible client setup. For another API, save a rule such as `{"host":"api.example.org","path":"/v1/shipments"}` in `rule.json` and run `python3 -m ghost_trail check --rule rule.json guide.md`. A trailing `/*` matches descendants.
