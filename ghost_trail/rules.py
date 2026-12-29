@@ -131,10 +131,24 @@ NOT_SENT = re.compile(
     r"|\b(?:app|router|server|fastify)\s*\.\s*\w+\s*\(", re.I
 )
 MOCKER = r"\bMocker\([^)\n]*\)\s+as\s+"
-EXA_IMPORT = r"(?P<imports>^[ \t]*(?:from[ \t]+exa_py[ \t]+import[ \t]+[\w, \t]+|import[ \t]+exa_py\b))"
-ASSIGNMENT = r"^[ \t]*(?P<variable>[a-zA-Z_]\w*)[ \t]*=(?!=)[ \t]*"
-CONSTRUCTOR = re.compile(r"((?:exa_py\.)?(?:Async)?Exa)\s*\(")
-RESEARCH = r"(?<![\w.])(?P<research>[a-zA-Z_]\w*)\s*\.\s*research\s*\.\s*create\s*\("
+EXA_IMPORT = (
+    r"^[ \t]*(?P<imports>from[ \t]+(?P<package>[\w.]+)[ \t]+import[ \t]+"
+    r"(?P<names>\([\w,\s]*\)|[\w, \t]+)|import[ \t]+exa_py(?![\w.]|[ \t]+as\b)"
+    r"""|import\s+Exa(?:\s*,\s*\{[^}\n]*\})?\s+from\s+['"](?P<js>[^'"\n]+)['"])"""
+)
+CLIENT = r"(?:(?:self|cls|this)\.)?[a-zA-Z_]\w*"
+ASSIGNMENT = (r"^[ \t]*(?:(?:const|let|var)[ \t]+)?(?P<variable>" + CLIENT + r")"
+              r"[ \t]*(?::[ \t]*[\w.]+[ \t]*)?=(?!=)[ \t]*")
+EXA_CLASS = r"(?:new Exa|(?:exa_py\.)?(?:Async)?Exa)"
+# Allow a single nested call, such as os.getenv("EXA_API_KEY"), inside a client setup.
+CLIENT_ARGS = r"\((?:[^()\n]|\([^()\n]*\))*\)"
+# A chained call assigns its result to the variable.
+CONSTRUCTOR = re.compile("(" + EXA_CLASS + r")\s*(?!" + CLIENT_ARGS + r"\s*\.)\(")
+RESEARCH = (
+    r"(?<![\w.])(?P<research>(?:(?P<inline>" + EXA_CLASS + r")\s*" + CLIENT_ARGS + r"|"
+    r"(?P<client>" + CLIENT + r"))\s*\.\s*research\s*\.\s*"
+    r"(?P<method>create|create_task|get_task|poll_task|createTask|getTask|pollTask)\s*\()"
+)
 
 
 def _mentions(text, rule, context):
@@ -154,20 +168,31 @@ def _mentions(text, rule, context):
     for match in re.finditer("|".join(patterns), text, re.MULTILINE):
         # A method name alone cannot identify the provider in a search result.
         if match.lastgroup == "imports":
-            line = match.group().lstrip()
-            if line.startswith("import"):
-                constructors.update(("exa_py.Exa", "exa_py.AsyncExa"))
+            if match["package"]:
+                names = {name.strip() for name in match["names"].strip("()").split(",")}
+                bound = names & {"Exa", "AsyncExa"}
+                constructors.difference_update(bound)
+                if match["package"] == "exa_py":
+                    constructors.update(bound)
+            elif match["js"]:
+                constructors.discard("new Exa")
+                if match["js"] == "exa-js":
+                    constructors.add("new Exa")
             else:
-                constructors.update(re.findall(r"\b(?:Async)?Exa\b", line))
+                constructors.update(("exa_py.Exa", "exa_py.AsyncExa"))
             continue
         if match.lastgroup == "variable":
             init = CONSTRUCTOR.match(text, match.end())
             clients[match["variable"]] = bool(init and init[1] in constructors)
             continue
         if match.lastgroup == "research":
-            name = match["research"]
-            if clients.get(name, context and name in ("client", "exa")):
-                yield match, rule.path, "research.create"
+            name = match["client"]
+            if match["inline"]:
+                known = match["inline"] in constructors
+            else:
+                known = clients.get(name, context and name in ("client", "exa"))
+            if known:
+                yield match, rule.path, "research." + match["method"]
             continue
         if match.lastgroup == "sdk":
             yield match, rule.path, "client." + rule.python_method
@@ -243,6 +268,8 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             if ASSIGN.match(left):
                 left = ""
             comment = COMMENT.search("\n" + prefix)
+        elif sdk and rule == EXA and ASSIGN.match(re.sub(r"\bawait\s*$", "", left)):
+            left = ""
         # A label counts only at the true start of a line or sentence.
         pieces = SENTENCE_BREAK.split(before)
         label = (len(pieces) > 1 or match.start() <= 240) and LABEL.match(pieces[-1])
