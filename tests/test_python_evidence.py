@@ -48,6 +48,53 @@ class PythonHttpEvidence(unittest.TestCase):
             send("https://api.exa.ai/research/input")
         """, 3, 4)
 
+    def test_guarded_examples_with_required_input(self):
+        for guard in ("if token is None: raise ValueError()", "if not token: return None",
+                      "if token is None: return"):
+            with self.subTest(guard=guard):
+                self.check(f"""
+                    def load(token=None):
+                        {guard}
+                        root = "https://api.exa.ai"
+                        return httpx.get(root + "/research/items")
+                """, 4)
+        self.check("""
+            token = ""
+            if not token:
+                raise SystemExit()
+            client = httpx.Client(base_url="https://api.exa.ai")
+            client.post("/research/items")
+        """, 5)
+        self.check("""
+            class Orders:
+                def __init__(self, token=None):
+                    self.token = token
+                    self.conn = httpx.Client(base_url="https://api.exa.ai")
+                def load(self):
+                    if self.token is None:
+                        raise ValueError()
+                    return self.conn.post("/research/items")
+        """, 8)
+        self.check("""
+            def load():
+                preview = "1"
+                if preview:
+                    return None
+                httpx.Client(base_url="https://api.exa.ai").get("/research/items")
+        """)
+
+    def test_guard_with_an_sdk_return_in_the_other_branch(self):
+        code = textwrap.dedent("""
+            from exa_py import Exa
+            def connect(token=None):
+                if token is None:
+                    raise ValueError()
+                else:
+                    return Exa(token)
+            connect().research.create(topic)
+        """).strip()
+        self.assertEqual(detect(code), [{"line": 7, "kind": "sdk"}])
+
     def test_environment_default_does_not_decide_a_guard(self):
         for getter in ("os.getenv", "os.environ.get"):
             for default in ('""', 'None'):

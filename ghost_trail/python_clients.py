@@ -656,7 +656,16 @@ class Analysis:
                         arm = n.body if selected else n.orelse
                         value = self.block(arm, env, origin)
                         if arm and isinstance(arm[-1], (ast.Return, ast.Raise)):
-                            return value
+                            # A guide can leave a required argument empty. The guard
+                            # exits in the example but the reader supplies the value.
+                            test = n.test
+                            while isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                                test = test.operand
+                            subject = test.left if isinstance(test, ast.Compare) else test
+                            empty = env.get(name_of(subject)) in (NULL, "")
+                            if not empty or value not in (None, NULL):
+                                return value
+                            value = self.block(n.orelse if selected else n.body, env, origin)
                         result = value or result
                     elif getter and name_of(n.test) in env and env[name_of(n.test)] is None:
                         # An explicit but unresolved property override can mask its default.
