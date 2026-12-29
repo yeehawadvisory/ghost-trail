@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import re
 
 from . import exa_guidance
+from .targets import resolve_targets
 
 
 @dataclass(frozen=True)
@@ -515,11 +516,14 @@ def _mentions(text, rule, context):
                     and TRAILING_PROSE.fullmatch(path, len(rule.path))):
                 path = rule.path
         if rule.matches_path(path):
-            # Only emit the configured path or a short public Exa path template.
-            safe_path = rule.path
-            if rule == EXA and re.fullmatch(r"/research/v[0-9]+(?:/tasks)?", path):
-                safe_path = path
-            yield match, safe_path, None
+            yield match, _public_path(rule, path), None
+
+
+def _public_path(rule, path):
+    # Only emit the configured path or a short public Exa path template.
+    if rule == EXA and re.fullmatch(r"/research/v[0-9]+(?:/tasks)?", path):
+        return path
+    return rule.path
 
 
 def _assigned_target(text, match, before):
@@ -606,10 +610,59 @@ def _comment_warning(text):
             or HISTORY.match(subject) or HISTORY.match(predicate))
 
 
+def _request_notice(comment):
+    # "Deprecated: password authentication" is not a warning about the call.
+    note = comment.strip().rstrip(".!")
+    # Only split off advice naming a replacement route. Authentication
+    # and other unrelated migration instructions can use the same verbs.
+    notice = re.split(r"[,;:.–—]\s*(?:use|switch to|migrate to|usa|utiliza)\s+[`']?/"
+                      r"(?=[a-z])", note, maxsplit=1, flags=re.I)[0]
+    return (DEPRECATION.fullmatch(notice) or AVOID_THIS.search(note)
+            or re.fullmatch(r"no longer works|(?:deprecated|retired) in v[0-9.]+", note, re.I))
+
+
+def _add_resolved(text, rule, hits):
+    """Check comments outside the call. Never classify payload text as a notice."""
+    existing = {hit["offset"]: hit["decision"] for hit in hits}
+    covered = set()
+    additions = []
+    for request in resolve_targets(text, rule):
+        # Prefer an existing decision for the same literal in a template.
+        argument = text[request.argument:min(request.end, request.argument+256)].split(",", 1)[0]
+        literal = re.search(URL, argument)
+        if literal:
+            offset = request.argument + literal.start()
+            if offset in existing:
+                if existing[offset] != "unclear":
+                    continue
+                covered.add(offset)
+        prefix = text[max(0, request.start-240):request.start]
+        comment = COMMENT.search("\n" + prefix)
+        warning = comment and _request_notice(comment[1])
+        if request.end > request.argument:
+            suffix = text[request.end:request.end+240]
+            note = re.match(r"[ \t]*;?[ \t]*(?:#|//)([^\n]*)", suffix)
+            warning = warning or (note and _request_notice(note[1]))
+        path = _public_path(rule, request.path)
+        # A relative path inside the target can already be present in context
+        # mode. Keep the call-site decision, leaving other arguments alone.
+        relative = re.search(RELATIVE, argument)
+        if relative and rule.matches_path(relative[0]):
+            covered.add(request.argument + relative.start())
+        additions.append({
+            "path": path, "offset": request.argument,
+            "decision": "history" if warning else "review",
+            "cue": "retirement notice" if warning else "resolved request target",
+        })
+    if additions:
+        hits[:] = [h for h in hits if h["offset"] not in covered]
+        hits.extend(additions)
+        hits.sort(key=lambda hit: hit["offset"])
+
+
 def inspect_document(text, *, rule=EXA, provider_context=False):
     """Provider context also admits relative paths and selected unbound calls."""
     hits = []
-    line, previous = 1, 0
     method = rule.path.rsplit("/", 1)[1]
     # Legacy reference pages may include a warning far above their examples.
     banner = method != "*" and re.search(
@@ -722,9 +775,13 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
                        verb[0].strip("| `:'\"*") if verb else name)
         else:
             decision, cue = "unclear", "context missing"
-        line += text.count("\n", previous, match.start())
-        previous = match.start()
-        hits.append({"path": path, "line": line, "offset": previous, "decision": decision, "cue": cue})
+        hits.append({"path": path, "offset": match.start(), "decision": decision, "cue": cue})
+    _add_resolved(text, rule, hits)
+    line, previous = 1, 0
+    for hit in hits:
+        line += text.count("\n", previous, hit["offset"])
+        previous = hit["offset"]
+        hit["line"] = line
     labels = {h["decision"] for h in hits}
     status = next((k for k in ("review", "unclear", "history") if k in labels), "clear")
     return {"status": status, "matches": hits}
