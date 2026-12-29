@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import re
 
-from . import exa_guidance
+from . import clients, exa_guidance
 from .targets import resolve_targets
 
 
@@ -660,7 +660,7 @@ def _add_resolved(text, rule, hits):
         hits.sort(key=lambda hit: hit["offset"])
 
 
-def inspect_document(text, *, rule=EXA, provider_context=False):
+def inspect_document(text, *, rule=EXA, provider_context=False, typescript=None):
     """Provider context also admits relative paths and selected unbound calls."""
     hits = []
     method = rule.path.rsplit("/", 1)[1]
@@ -777,6 +777,8 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             decision, cue = "unclear", "context missing"
         hits.append({"path": path, "offset": match.start(), "decision": decision, "cue": cue})
     _add_resolved(text, rule, hits)
+    if rule == EXA:
+        clients.add_clients(text, hits, typescript)
     line, previous = 1, 0
     for hit in hits:
         line += text.count("\n", previous, hit["offset"])

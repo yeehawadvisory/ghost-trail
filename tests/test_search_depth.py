@@ -25,8 +25,9 @@ class SearchDepth(unittest.TestCase):
 
     def test_local_limit_even_if_more_text_is_returned(self):
         call = "POST https://api.exa.ai/research/v1"
-        texts = ["é\n" * 6000 + call, "é\n" * 12500 + call, " " * 25000 + call]
+        texts = ["é\n" * 6000 + call, "é\n" * 12500 + call, " " * 25000 + call,
+                 "é\n" * 75000 + call, " " * 150000 + call]
         items = [{"url": "https://example.org", "text": t} for t in texts]
         result = review_results({"results": items}, "exa")
         self.assertEqual([r["status"] for r in result["results"]],
-                         ["review", "clear", "unavailable"])
+                         ["review", "review", "review", "clear", "unavailable"])

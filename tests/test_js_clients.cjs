@@ -1,0 +1,198 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { detect } = require("../ghost_trail/js_clients.cjs");
+
+const imported = 'import Exa from "exa-js";\n';
+const client = imported + "const c = new Exa(key);\n";
+const base = 'const origin = "https://api.exa.ai";\n';
+
+function check(code, kind, line) {
+  assert.deepEqual(detect(code), [{line, kind}], code);
+}
+
+function clear(...examples) {
+  for (const code of examples) assert.deepEqual(detect(code), [], code);
+}
+
+test("lexically resolved SDK calls and receiver aliases", () => {
+  check('import { Exa as E } from "exa-js";\nnew E(key).research.create(x)', "sdk", 2);
+  check('const {Exa} = require("exa-js"); new Exa(key).research.get(id)', "sdk", 1);
+  check('const sdk = await import("exa-js");\nconst E = sdk.default ?? sdk.Exa;\nnew E(k).research.listTasks()', "sdk", 3);
+  check(client + 'const { research: jobs } = c;\nconst launch = jobs.create.bind(jobs);\nlaunch(input)', "sdk", 5);
+  check(client + 'const launch = c.research.create;\nlaunch(payload)', "sdk", 4);
+  check(client + 'await withRetry(c.research.pollUntilFinished, id)', "sdk", 3);
+  check(client + 'const tmp = c.research as Research;\nawait tmp.get(id)', "sdk", 4);
+  check(imported + 'function lookup(c: Exa) {return c.research.get(id)}', "sdk", 2);
+  check(imported + 'class Jobs { constructor(private readonly c: Exa) {}\nsubmit(){ return this.c.research.create(q); }}', "sdk", 3);
+});
+
+test("field, named factory, cached factory, external provider factory", () => {
+  check(imported + 'class Service { private q: Exa; constructor(k) { this.q = new Exa(k); }\n' +
+    'run() { return this.q.research.create(q) }}', "sdk", 3);
+  check(imported + 'const make = () => new Exa(k);\n(await make()).research.get(id)', "sdk", 3);
+  check(imported + 'let cached = null; function get(){ if(!cached) cached = new Exa(k); return cached; }\n' +
+    'const c = get();\n(c as any).research.create(input)', "sdk", 4);
+  check('import {getExaClient} from "./clients";\ngetExaClient().research.get(id)', "sdk", 2);
+});
+
+test("a method mention, wrong client, migration example and mocks are not actionable", () => {
+  clear(
+    client + 'const submit = c.research.create;',
+    client + 'console.log(c.research.create);',
+    client + 'const f = (c) => c.research.create(x);',
+    imported + 'let c = new Exa(key); c = alternate; c.research.create(data);',
+    client + '// Do not use this method\nc.research.create(q)',
+    client + 'c.research.create(q); // deprecated',
+    client + 'it("exercises the SDK", () => c.research.create(q))',
+    imported + 'const mockClient = new Exa(key); mockClient.research.get(id)',
+    client + 'const sample = "c.research.create(q)";',
+    'import Exa from "other-sdk"; new Exa(key).research.create(x)',
+    'const exa = other.client; exa.research.create(input)'
+  );
+  check(client + 'c.research.create({ instructions: "HTTP 410 retired" })', "sdk", 3);
+});
+
+test("HTTP request path linked to an actual origin", () => {
+  check(base + 'const route = "/research/v1";\nfetch(origin + route)', "http", 3);
+  check(base + 'const routes = {jobs: "/research/v1"} as const;\n' +
+    'const send = (p: string) => fetch(`${origin}${p}`);\nsend(routes.jobs)', "http", 4);
+  check(base + 'async function send<T>(x: Options){ return fetch(origin + x.path); }\n' +
+    'send<Result>({method:"POST", path:"/research/v1"})', "http", 3);
+  check(base + 'class Jobs { private root = origin; request(m, p){ return fetch(this.root + p); }\n' +
+    'run(id){ return this.request("GET", `/research/v1/${id}`); }}', "http", 3);
+  check(base + 'const api = axios.create({baseURL: origin});\napi.post("/research/v1", body)', "http", 3);
+  check(base + 'const path = (id) => `${origin}/research/v1/${id}`;\nfetch(path(id))', "http", 3);
+  check('requestJson({method: "GET", provider: "exa", path: "/research/v1"})', "http", 1);
+});
+
+test("an unrelated host, mock registration, path mention or data argument is ignored", () => {
+  clear(
+    base + 'const retired = "/research/v1";',
+    base + 'fetch("/research/v1")',
+    base + 'fetch(origin + "/agent/runs", {body: {path: "/research/v1"}})',
+    base + 'function send(origin) { return fetch(origin + "/research/v1") }',
+    base + 'mock.get(origin + "/research/v1")',
+    base + 'app.post(origin + "/research/v1", handler)',
+    base + 'cache.get(origin + "/research/v1")',
+    base + 'const exa = axios.create({baseURL:"https://other.example"}); exa.post("/research/v1")',
+    base + 'const api = axios.create({baseURL: origin}); api.get("/research/v1", {baseURL:"https://other.example"})',
+    base + 'const fetch = fake; fetch(origin + "/research/v1")',
+    base + 'fetch("https://api.exa.ai.other.example/research/v1")',
+    base + 'fetch(origin + "/research/v1") // removed',
+    base + 'fetch(origin + "/agent/runs?details=/research/v1")'
+  );
+});
+
+test("bounded analysis and no execution", () => {
+  clear(null, "", "exa research ".repeat(50000),
+    'globalThis.__ghostTrailMarker = true; const loop = () => loop(); fetch(loop() + "/research/v1"); // exa');
+  assert.equal(globalThis.__ghostTrailMarker, undefined);
+});
+
+test("resource wrapper receives its parent's configured transport", () => {
+  const code = 'class Base { constructor(c) { this.client = c; }\n' +
+    'start() { return this.client.request("/research/v1"); } }\n' +
+    'class Jobs extends Base { constructor(c) { super(c); } }\n' +
+    'class Service { constructor(origin = "https://api.exa.ai") { this.baseUrl = origin; this.jobs = new Jobs(this); }}';
+  check(code, "http", 2);
+  clear(code.replace("api.exa.ai", "other.example"), code.replace("super(c)", "super(other)"),
+        code + ' new Jobs(other);');
+});
+
+test("provider-specific identifiers cannot override a conflicting host", () => {
+  clear(
+    'function exaRequest(path) { return fetch("https://other.example" + path); } exaRequest("/research/v1");',
+    'const exa = axios.create({baseURL: "https://other.example"}); exa.get("/research/v1");',
+    'function run(fetch) { return fetch("https://api.exa.ai/research/v1"); }'
+  );
+});
+
+test("nullable factories preserve an identifiable SDK client", () => {
+  check(imported + 'let cached: Exa | null = null;\n' +
+    'function load(){ if(!enabled) return null; if(!cached) cached = new Exa(key); return cached; }\n' +
+    'const c = load();\nif(c) c.research.create(query)', "sdk", 5);
+  check(imported + 'function run(make?: (k: string) => Exa) {\n' +
+    '  const factory = make ?? ((k: string) => new Exa(k) as unknown as Client);\n' +
+    '  const load = () => factory(key);\n  return load().research.create(query);\n}', "sdk", 5);
+  clear(
+    imported + 'function get(){if (a) return other; return new Exa(k);}\nget().research.get(id)',
+    imported + 'function run(create = other) {const make = create ?? (() => new Exa(key));\n' +
+      'make().research.create(x)}',
+    imported + 'const make = thirdParty ?? (() => new Exa(key));\nmake().research.create(x)',
+    imported + 'function get() { return null; }\nget()?.research.get(id)'
+  );
+});
+
+test("local provider modules require an explicit client export", () => {
+  check('import { exa as provider } from "../exa";\nprovider.research.create(data)', "sdk", 2);
+  check('import { exa } from "./lib/exa.ts";\nexa.research.pollUntilFinished(id)', "sdk", 2);
+  clear(
+    'import { exa } from "other-provider"; exa.research.get(q)',
+    'import { other as exa } from "../exa"; exa.research.get(q)',
+    'import { exa } from "./fixtures/exa"; exa.research.get(q)',
+    'import { createClient as getExaClient } from "./other"; getExaClient().research.get(q)',
+    'import { exa } from "../exa"; function f(exa) { exa.research.get(q) }',
+    'function local(require) { const SDK = require("exa-js"); new SDK(k).research.get(id); }'
+  );
+});
+
+test("retry helpers require an HTTP target and cannot be shadowed by unrelated code", () => {
+  check('import { fetchWithRetry } from "./http";\n' +
+    'await fetchWithRetry("https://api.exa.ai/research/v1", {method:"POST"})', "http", 2);
+  check(base + 'const fetchWithRetry = (url) => fetch(url, opts);\n' +
+    'fetchWithRetry(origin + "/research/v1")', "http", 3);
+  clear(
+    base + 'function fetchWithRetry(x) { return log(x); } fetchWithRetry(origin + "/research/v1")',
+    base + 'function f(fetchWithRetry) { fetchWithRetry(origin + "/research/v1"); }',
+    base + 'fetchWithRetry("/research/v1", {baseURL:origin})',
+    base + 'fetchWithRetry(origin + "/research/../search")',
+    'fetchWithRetry("https://api.exa.ai.other.example/research/v1")'
+  );
+});
+
+test("client names never establish the receiving host by themselves", () => {
+  const axios = base + 'const c = axios.create({baseURL: origin});\n';
+  clear(
+    'request({path: "/research/v1", url: "https://other.example", provider: "exa"})',
+    'request({path: "/research/v1", host: "other.example", provider: "exa"})',
+    'const exaProxy = makeClient("https://local.example"); exaProxy.post("/research/v1", body)',
+    'const exaClient = other; exaClient.post("/research/v1", data)',
+    'class ExaProxy { send() { return client.get("/research/v1"); } }',
+    imported + 'new Exa(key, "https://other.example").research.create(data)',
+    client + 'c.baseURL = "https://local.example"; c.research.create(job)',
+    client + 'const alias = c; alias.research = local; c.research.create(job)',
+    axios + 'c.defaults.baseURL = "https://local.example"; c.post("/research/v1", body)',
+    axios + 'const alias = c; alias.defaults["baseURL"] = "https://local.example"; c.get("/research/v1")',
+    axios + 'const d = c.defaults; d.baseURL = "https://local.example"; c.post("/research/v1", body)',
+    axios + 'Object.assign(c.defaults,{baseURL: "https://local.example"}); c.post("/research/v1", body)',
+    axios + 'c.get("/research/v1", { ...{baseURL:"https://local.example"} })',
+    base + 'const opts = {baseURL: origin}; opts.baseURL = "https://local.example";' +
+      'const c = axios.create(opts); c.get("/research/v1")',
+    axios + 'c.patch("/research/v1", data, { baseURL: "https://local.example" })'
+  );
+  check(axios + 'const a = c; a.post("/research/v1", data)', "http", 3);
+  check(axios + 'c.defaults.headers.common.token = key;\nc.get("/research/v1")', "http", 4);
+});
+
+test("mock callbacks, explicit warnings, unreachable blocks and invalid source", () => {
+  clear(
+    client + 'const mockRequest = () => c.research.get(id)',
+    client + 'if(false) c.research.create(data)',
+    client + '/* do not use */ c.research.create(data)',
+    client + '// Never call this method\nc.research.create(data)',
+    client + 'c.research.create(data)\0',
+    client + ' '.repeat(256000) + 'c.research.get(id)'
+  );
+  check(client + '// Removed extra options\nc.research.create(q)', 'sdk', 4);
+  check(client + 'c.research.create(q); // removed old token', 'sdk', 3);
+});
+
+test("use the JavaScript SDK method set only", () => {
+  for (const op of ["create", "get", "pollUntilFinished", "createTask", "getTask", "listTasks", "pollTask"])
+    check(client + "c.research." + op + "(data)", "sdk", 3);
+  for (const op of ["list", "cancel", "createTasks", "getTasks", "listTask", "pollTasks", "create_task"])
+    clear(client + "c.research." + op + "(data)");
+  clear("from exa_py import Exa\nservice = Exa()\nservice.research.cancel(id)");
+});
