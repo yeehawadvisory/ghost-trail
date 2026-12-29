@@ -41,21 +41,93 @@ RULES = {"exa": EXA, "slack": SLACK}
 # Consume complete URLs first. Never count a path or query on the wrong host.
 URL = r"""(?i:https?://|//)[^\s<>`'"]+"""
 RELATIVE = r"(?<![\w./:-])/[A-Za-z0-9._~{}$*-]+(?:/[A-Za-z0-9._~{}$*-]+)*(?![\w/])"
+VERBS = r"(?:GET|POST|DELETE|PUT|PATCH)"
+# "Used to", "previously" and "removed" also appear in working instructions, such as
+# "is used to upload". Accept them only where they describe a retirement.
 HISTORY = re.compile(
-    r"\b(deprecated|retired|removed|no longer (?:works|supported|available|valid|accessible)|"
-    r"shut (?:down|off)|previously|HTTP\s*410|replaced by|migrate from|used to)\b", re.I
+    r"\b(?:deprecated|retired|no longer (?:works|supported|available|valid|accessible)|"
+    r"shut (?:down|off)|HTTP\s*410|replaced by|migrate from|"
+    r"(?:you|we|they|it|this|that) used to|"
+    r"(?<!be )(?<!is )(?<!are )used to (?:be|exist|accept|work(?!\s+with))|"
+    r"previously,? (?:you|we|developers|apps) (?:used|called|sent)|"
+    r"^\W*(?:you|we) previously (?:used|called|sent)|"
+    r"previously (?:available|supported|called|known as)|(?:was|were) previously (?:the|used)|"
+    r"(?:endpoints?|methods?|apis?(?! (?:keys?|tokens?))|calls?|routes?)\b(?:(?!\band\b)[^.,;:\n]){0,40}?"
+    r"\b(?:is|are|was|were|will be|(?:is|are) being|(?:has|have) (?:since )?been) removed|"
+    # Spanish
+    r"obsolet[oa]s?|deprecad[oa]s?|en desuso|retirad[oa]s?|(?:des|dis)continuad[oa]s?|"
+    r"ya no (?:funcionan?|existen?|est[áa]n? disponibles?|se admiten?|es compatible|son compatibles)|"
+    r"dej(?:ó|aron) de (?:funcionar|existir|estar disponibles?)|"
+    r"(?:reemplazad|sustituid)[oa]s? por|migrar? desde|"
+    r"(?:endpoint|método|api|llamada|ruta) (?:fue|ha sido|está) eliminad[oa])\b", re.I
+)
+# A label or changelog entry, such as "[REMOVED] Upload a file" or "Removed support for".
+# The mark must be complete, so an identifier such as removed_files is not a label.
+MARK = r"(?:removed|eliminad[oa])"
+LABEL = re.compile(
+    r"[\s>#+•\d.*-]{0,12}?(?:\[" + MARK + r"\]|\(" + MARK + r"\)"
+    r"|(\*{1,2}|_{1,2})" + MARK + r":?\1"
+    r"|\|\s*" + MARK + r"\s*\|"
+    r"|" + MARK + r":(?!\s*[\w\[\]., |]*=)"
+    r"|removed\s+(?:the\s+)?(?:support|endpoint|method|api|(?-i:" + VERBS + r"))\b)", re.I
+)
+LABEL_WORD = re.compile(MARK, re.I)
+# Another call in the same list, such as "and GET /other" before a shared "(Removed)".
+ITEM = (r"\s*(?:(?:,|&|\b(?:and|or|y|o)\b)\s*)*[`'\"*]*(?:" + VERBS + r"\s+)?[`'\"*]*"
+        r"(?:https?://[^\s`'\"]+|/[^\s`'\",]+)[`'\"*]*")
+# These describe the matched call only when they come straight after it or its list.
+REMOVED_AFTER = re.compile(
+    r"^[`'\"*)]*(?:" + ITEM + r"){0,8}[\s`'\"*)(:,|\[–—-]*(?P<cue>(?:(?:endpoint|method|api|call)\s+)?"
+    r"(?:(?:is|are|was|were|(?:has|have) (?:since )?been|fue|fueron|ha sido|han sido|está)\s+)?"
+    r"(?:removed|eliminad[oa]s?|se eliminó))\b", re.I
+)
+# The target of an assignment is a name, so "retired = requests.post(" is not a warning.
+ASSIGN = re.compile(
+    r"^\s*(?:(?:const|let|var|export|final|local)\s+)?[\w.\[\]\"']+(?:\s*,\s*[\w.\[\]\"']+)*"
+    r"(?:\s*:[^=\n]*)?\s*(?::=|[|+]?=)\s*(?:\$\(|`)?\s*$"
 )
 WARNING = re.compile(
     r"\b(?:(?:never|do not|don['’]t)\b(?:\s+(?:use|run|call|invoke|send(?: requests?)? to|submit to))?"
-    r"|no\s+(?:uses|utilices|llames a|debes usar))\s*"
-    r"[`'\"*]*\s*(?:(?:GET|POST|DELETE|PUT|PATCH)\s+)?[`'\"*]*\s*$", re.I
+    r"|(?:no|nunca)\s+(?:(?:se\s+)?deb(?:es?|en)\s+)?"
+    r"(?:us(?:es?|en|ar)|utilic(?:es?|en)|utilizar|llam(?:es?|en|ar)\s+a)"
+    r"|previously\b[,:]?|(?:removed|eliminad[oa])\b)\s*"
+    r"[`'\"*]*\s*(?:" + VERBS + r"\s+)?[`'\"*]*\s*$", re.I
+)
+# A comment on the line above a call, such as "# Do not use this."
+COMMENT = re.compile(r"\n[ \t]*(?:#|//)([^\n]*)\n[^\n]*$")
+AVOID_THIS = re.compile(
+    r"\b(?:(?:never|do not|don['’]t) use (?:this|it)|(?:no|nunca) us(?:es?|en) est[aeo])"
+    r"(?: (?:endpoint|method|call|api|método|llamada))?(?: any ?more)?\s*(?:[.,:;!(—–-]|$)", re.I
 )
 ACTION = re.compile(
     r"(?:\b(?:PUT|GET|POST|DELETE|PATCH)(?:\s+request to|\s+URL)?"
     r"|\b(?:is sent to|send to|call|use|submit to|send a request to|endpoint:))"
     r"[\s`'\":*]*$", re.I
 )
-CURL = re.compile(r"\bcurl\s+-(?:F\b|X\s*POST\b|-form\b|-location\b|L\b)")
+# Read curl options and their values, so the URL must be an argument of the command.
+WORD = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;|&<>"'\\])+"""
+CURL = re.compile(
+    r"\bcurl(?:[ \t]+-" + WORD + r"(?:[ \t]+(?!-)" + WORD + r")?)*[ \t]+(?:--url=)?[\"']?$", re.S
+)
+# A URL after one of these options is a referrer, proxy or payload, not the request target.
+CURL_VALUE = re.compile(
+    r"[ \t](?:-[aBfgGiIjJkLlMnNOpqRsSvZ0-9#]*[AbcdDeEFHKmoPQrtTuUwxXyYzC]"
+    r"|--(?:referer|proxy|preproxy|doh-url|data(?:-\w+)?|json|form(?:-string)?|header|user-agent"
+    r"|cookie|output|user|request))[ \t]+[\"']?$"
+)
+# The URL must be the first argument, or follow the HTTP method in a request() call.
+HTTP_CALL = re.compile(
+    r"(?:\b(?:await|new)\s+)*\b(?:\w+\s*\.\s*(?:\w+\s*\.\s*)*(?:get|post|put|patch|delete)\s*\("
+    r"|(?:\w+\s*\.\s*)*(?:fetch|axios|urlopen|Request)\s*\("
+    r"|(?:\w+\s*\.\s*)*(?:request|NewRequest)\s*\(\s*[\"']" + VERBS + r"[\"']\s*,)"
+    r"\s*(?:url\s*=\s*)?[rbf]?[\"'`]$", re.I
+)
+# Mock registrations and route definitions look like requests but send nothing.
+NOT_SENT = re.compile(
+    r"\b(?:\w*mock\w*|responses|respx|httpretty)\s*\."
+    r"|\b(?:app|router|server|fastify)\s*\.\s*\w+\s*\(", re.I
+)
+MOCKER = r"\bMocker\([^)\n]*\)\s+as\s+"
 EXA_IMPORT = r"(?P<imports>^[ \t]*(?:from[ \t]+exa_py[ \t]+import[ \t]+[\w, \t]+|import[ \t]+exa_py\b))"
 ASSIGNMENT = r"^[ \t]*(?P<variable>[a-zA-Z_]\w*)[ \t]*=(?!=)[ \t]*"
 CONSTRUCTOR = re.compile(r"((?:exa_py\.)?(?:Async)?Exa)\s*\(")
@@ -117,6 +189,13 @@ def _mentions(text, rule, context):
             yield match, safe_path, None
 
 
+def _sends_nothing(call, before, context):
+    """Recognize mocks, including "with requests_mock.Mocker() as m", and route decorators."""
+    receiver = re.match(r"\w+", call.group())[0]
+    return bool(NOT_SENT.search(call.group()) or before[:call.start()].endswith("@")
+                or re.search(MOCKER + re.escape(receiver) + r"\b", context))
+
+
 def inspect_document(text, *, rule=EXA, provider_context=False):
     """Provider context also admits relative paths and selected unbound calls."""
     hits = []
@@ -139,16 +218,38 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
         right = "" if match.group().endswith((".", "?", "!")) else re.split(
             r"[\n]|[.?!]\s+", text[match.end():match.end()+90]
         )[0]
-        hist = WARNING.search(left) or HISTORY.search(left + " " + right)
         verb = ACTION.search(left)
-        command = re.split(r"[;|&\n]|[.?!]\s+", before.replace("\\\n", " "))[-1]
-        curl = CURL.search(command)
-        if curl:
-            prefix = command[:curl.start()]
-            hist = hist or WARNING.search(prefix) or HISTORY.search(prefix)
+        # Long headers can put the start of a curl command far from its URL.
+        command = text[max(0, match.start()-1000):match.start()].replace("\\\n", " ")
+        call = CURL.search(command)
+        name = "curl"
+        if call and CURL_VALUE.search(call.group()):
+            call = None
+        elif not call:
+            call = HTTP_CALL.search(before)
+            if call and _sends_nothing(call, before, command):
+                call = None
+            command = before
+            name = "HTTP call"
+        if call:
+            # Arguments are data. Look for warnings before the call instead.
+            prefix = command[:call.start()]
+            left = re.split(r"[;|&\n]|[.?!]\s+", prefix[-110:])[-1]
+            if ASSIGN.match(left):
+                left = ""
+            comment = COMMENT.search("\n" + prefix)
+        # A label counts only at the true start of a line or sentence.
+        pieces = re.split(r"[\n]|[.?!]\s+", before)
+        label = (len(pieces) > 1 or match.start() <= 240) and LABEL.match(pieces[-1])
+        hist = (WARNING.search(left) or HISTORY.search(left) or HISTORY.search(right)
+                or REMOVED_AFTER.search(right) or label)
+        if call and comment and not hist:
+            hist = HISTORY.search(comment[1]) or AVOID_THIS.search(comment[1])
         if hist:
-            decision, cue = "history", hist.group().strip(" `*")
-        elif verb or curl or sdk:
+            cue = (LABEL_WORD.search(hist.group()).group() if hist is label
+                   else hist.groupdict().get("cue") or hist.group().strip(" `*"))
+            decision = "history"
+        elif verb or call or sdk:
             if banner or (heading and heading.search(
                 text[max(0, match.start()-750):match.start()]
             )):
@@ -158,7 +259,7 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
             else:
                 decision = "review"
                 cue = (sdk if sdk else
-                       verb.group().strip(" `:'\"*") if verb else "curl")
+                       verb.group().strip(" `:'\"*") if verb else name)
         else:
             decision, cue = "unclear", "context missing"
         line += text.count("\n", previous, match.start())

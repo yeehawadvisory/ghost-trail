@@ -110,6 +110,160 @@ class Rules(unittest.TestCase):
             self.assertEqual(status(prefix + url, SLACK), "unclear")
         self.assertEqual(status("curl --location " + url + "V2", SLACK), "clear")
 
+    def test_working_instructions_are_not_history(self):
+        url = "https://slack.com/api/files.upload"
+        for example in ("This endpoint is used to upload files: POST " + url,
+                        "curl is used to call " + url,
+                        "The token can be used to work with files. POST " + url,
+                        "With the token you previously created, POST " + url,
+                        "POST " + url + " with the quotes removed",
+                        "With the quotes removed, POST " + url,
+                        "With the token you previously used, POST " + url,
+                        "Con las comillas eliminadas, POST " + url):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "review")
+
+    def test_retirement_still_reads_as_history(self):
+        url = "https://slack.com/api/files.upload"
+        for example in ("You used to POST " + url, "POST " + url + " used to work.",
+                        "Previously, POST " + url, "Previously you called " + url,
+                        "POST " + url + " was previously the way to upload.",
+                        "Removed: POST " + url, "Slack removed POST " + url,
+                        "POST " + url + " was removed in 2025.", "POST " + url + " (removed)",
+                        "This method has been removed: POST " + url,
+                        "POST " + url + " has since been removed.",
+                        "We previously sent files with POST " + url,
+                        "The old method used to accept files at " + url):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "history")
+
+    def test_removal_labels(self):
+        spotify = Rule("api.spotify.com", "/me/tracks")
+        entry = ("[REMOVED] Remove Tracks for Current User (`DELETE /me/tracks`) – Removes tracks "
+                 "from the user's library.\nUse `DELETE /me/library` instead")
+        self.assertEqual(status(entry, spotify, True), "history")
+        url = "https://slack.com/api/files.upload"
+        for example in (f"| Removed | POST {url} |", f"| POST {url} | Removed |", f"POST {url} [removed]",
+                        f"- Removed endpoint POST {url}", f"Removed the POST {url} endpoint",
+                        f"- Removed support for POST {url}", f"**Removed** POST {url}",
+                        f"(Removed) Upload a file: POST {url}", f"[ELIMINADO] Subir archivo: POST {url}",
+                        f"_Removed_ POST {url}", f"**Removed:** POST {url}", f"> [REMOVED] POST {url}",
+                        f"### Removed: POST {url}", f"1. (Removed) POST {url}",
+                        f"Removed: curl -F file=@a.pdf {url}",
+                        f"The files.upload API is being removed: POST {url}",
+                        f"This endpoint will be removed: POST {url}",
+                        f"POST {url} and POST https://slack.com/api/other were removed",
+                        f"- `POST {url}`, `GET https://slack.com/api/other`: removed",
+                        f"GET {url}, GET https://slack.com/api/a and POST https://slack.com/api/b (removed)",
+                        f"| POST {url} | Eliminado |"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "history")
+        for example in (f"Removed files stay in the trash. POST {url}",
+                        f"Removed files can be restored with POST {url}",
+                        f"After you have removed the quotes, POST {url}",
+                        f"Removed the quotes? Good, now POST {url}",
+                        f"Removed post-processing step, then POST {url}",
+                        f"Once the API call is finished and the file is removed, POST {url}",
+                        f"POST {url} and GET https://slack.com/api/other with the BOM removed",
+                        "Check that every earlier upload you made has been " * 5 + f"removed the POST {url}",
+                        f"POST {url}, then check that the removed file is gone"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "review")
+
+    def test_shared_removal_marker(self):
+        heading = "2.6 GET /preexecutionprocesses and GET /postexecutionprocesses (Removed)"
+        for path in ("/preexecutionprocesses", "/postexecutionprocesses"):
+            result = inspect_document(heading, rule=Rule("tdm.example", path), provider_context=True)
+            self.assertEqual(result["status"], "history")
+            self.assertEqual(result["matches"][0]["cue"], "Removed")
+        notice = ("A bitbucket API that renovate uses is being removed: "
+                  "`GET https://api.bitbucket.org/2.0/repositories?role=contributor&pagelen=100`.")
+        self.assertEqual(status(notice, Rule("api.bitbucket.org", "/2.0/repositories")), "history")
+
+    def test_variable_names_are_not_warnings(self):
+        url = "https://slack.com/api/files.upload"
+        call = f'requests.post("{url}", params=payload, files=my_file)'
+        for name in ("r", "removed_files", "removed", "removed: Response", "removed_ok", "self.removed",
+                     "retired", "deprecated", "let retired", "retired: dict[str, Any]", "obsoleto"):
+            with self.subTest(name=name):
+                self.assertEqual(status(f"{name} = {call}", SLACK), "review")
+        for line in (f"const deprecated = await fetch('{url}')", f"retired=$(curl -s -F file=@a.pdf {url})",
+                     f"removed, err := http.Post(\"{url}\", kind, body)"):
+            with self.subTest(line=line):
+                self.assertEqual(status(line, SLACK), "review")
+        self.assertEqual(status(f"# Deprecated\nremoved_files = {call}", SLACK), "history")
+
+    def test_curl_option_values_are_not_targets(self):
+        url, other = "https://slack.com/api/files.upload", "https://example.org/"
+        for option in ("-e", "--referer", "-x", "--proxy", "-sSe", "-d", "--data-raw", "-o out --proxy"):
+            with self.subTest(option=option):
+                self.assertEqual(status(f"curl {option} '{url}' {other}", SLACK), "unclear")
+                self.assertEqual(status(f"curl {option} '{other}' {url}", SLACK), "review")
+        for command in ("curl --url", "curl -sSL", "curl -Xdelete", "curl -d a=b -O", "curl --compressed"):
+            with self.subTest(command=command):
+                self.assertEqual(status(f"{command} {url}", SLACK), "review")
+
+    def test_mocks_and_routes_are_not_requests(self):
+        url = "https://slack.com/api/files.upload"
+        for name in ("mock", "m"):
+            block = f"with requests_mock.Mocker() as {name}:\n    {name}.get('{url}', status_code=404)"
+            self.assertEqual(status(block, SLACK), "unclear")
+        for call in ("requests_mock.post", "responses.post", "respx.post", "fetchMock.post", "self.mock_api.get"):
+            with self.subTest(call=call):
+                self.assertEqual(status(f"{call}('{url}')", SLACK), "unclear")
+        for route in ("@app.post", "@api.post", "app.post", "self.app.post", "router.post", "server.post"):
+            with self.subTest(route=route):
+                self.assertEqual(status(f"{route}('/api/files.upload')", SLACK, True), "unclear")
+        for call in ("self.session.post", "m.post", "client.post", "with requests.Session() as m:\n    m.post"):
+            with self.subTest(call=call):
+                self.assertEqual(status(f"{call}('{url}')", SLACK), "review")
+
+    def test_http_client_calls(self):
+        url = "https://api.exa.ai/research/v1"
+        for call in (f'requests.post("{url}", json=body)', f'requests.post(\n    "{url}",\n    json=body)',
+                     f'session.get(url="{url}")', f'requests.request("POST", "{url}")',
+                     f'urllib.request.Request("{url}", data=body)', f"await fetch('{url}', options)",
+                     f"fetch(`{url}`)", f"axios.post('{url}', body)", f'http.NewRequest("POST", "{url}", nil)'):
+            with self.subTest(call=call):
+                self.assertEqual(status(call), "review")
+                self.assertEqual(status("Never use " + call), "history")
+                self.assertEqual(status("# Deprecated\nresult = " + call), "history")
+                self.assertEqual(status("// Do not use this.\n" + call), "history")
+                self.assertEqual(status("# Do not use this token\n" + call), "review")
+        for example in (f'url = "{url}"', f'print("{url}")', f'app.post("{url}", handler)',
+                        f'requests.post(other, "{url}")'):
+            with self.subTest(example=example):
+                self.assertEqual(status(example), "unclear")
+
+    def test_curl_options_in_any_order(self):
+        url = "https://slack.com/api/files.upload"
+        header = '-H "Authorization: Bearer xoxb; token"'
+        for command in ("curl", "curl -s", "curl -d a=b", f"curl {header} -F file=@a.pdf",
+                        f"curl {header} \\\n  -d '{{\"text\": \"Hi. A & B\"}}' \\\n ",
+                        "curl --request PATCH --url", "curl -F title=" + "x" * 400,
+                        "curl -d 'note=deprecated'"):
+            with self.subTest(command=command):
+                self.assertEqual(status(f"{command} '{url}'", SLACK), "review")
+                self.assertEqual(status(f"Never use {command} '{url}'", SLACK), "history")
+        for prefix in ("curl -L is one option, see ", "Read the curl manual at ", "curl -s; "):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(status(prefix + url, SLACK), "unclear")
+
+    def test_spanish_warnings(self):
+        url = "https://slack.com/api/files.upload"
+        for example in (f"POST {url} está obsoleto.", f"POST {url} está en desuso.",
+                        f"POST {url} fue retirado.", f"POST {url} ya no funciona.",
+                        f"POST {url} ya no está disponible.", f"POST {url} dejó de funcionar.",
+                        f"POST {url} fue eliminado.", f"POST {url} se eliminó en 2025.", f"POST {url} fue reemplazado por otro método.",
+                        f"Método deprecado: POST {url}", f"No use POST {url}", f"No utilice POST {url}",
+                        f"Nunca uses POST {url}", f"No se debe usar POST {url}", f"No llame a {url}",
+                        f"# No uses esto.\nrequests.post('{url}')"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "history")
+        for example in (f"Para subir el PDF, envía un POST {url}", f"Otro método está obsoleto. POST {url}"):
+            with self.subTest(example=example):
+                self.assertEqual(status(example, SLACK), "review")
+
     def test_incomplete_import_and_line_numbers(self):
         url = "https://api.exa.ai/research/v1"
         text = f"from exa_py import   \nPOST {url}\n\nDo not use POST {url}"

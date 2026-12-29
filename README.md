@@ -55,11 +55,11 @@ Choose `exa` or `slack`, `en` or `es`, and `--mode lite` (default) or `--mode au
 
 ## What the checker recognizes
 
-Built-in rules cover Exa Research and [Slack file uploads](https://docs.slack.dev/changelog/2024-04-a-better-way-to-upload-files-is-here-to-stay/). Ghost Trail checks full URLs, including those in curl commands. It also recognizes `research.create()` when an example imports and initializes an Exa or AsyncExa client.
+Built-in rules cover Exa Research and [Slack file uploads](https://docs.slack.dev/changelog/2024-04-a-better-way-to-upload-files-is-here-to-stay/). Ghost Trail checks full URLs, including those passed to curl, `requests`, `fetch` and `axios`. It reads retirement warnings in English and Spanish. It also recognizes `research.create()` when an example imports and initializes an Exa or AsyncExa client.
 
 For a file about one provider, add `--context` to include relative paths and selected SDK calls without a visible client setup. For another API, save a rule such as `{"host":"api.example.org","path":"/v1/shipments"}` in `rule.json` and run `python3 -m ghost_trail check --rule rule.json guide.md`. A trailing `/*` matches descendants.
 
-Ghost Trail reads text. It never runs example code or calls the endpoints it finds. It can miss aliases, URLs built from variables and calls hidden in another file. A wrapper can scan clear while the script it invokes needs review.
+Ghost Trail reads text. It never runs example code or calls the endpoints it finds. It can miss aliases, URLs built from variables and calls hidden in another file. It may not connect a warning in an earlier paragraph to the code below it. A wrapper can scan clear while the script it invokes needs review.
 
 ## Install locally
 
