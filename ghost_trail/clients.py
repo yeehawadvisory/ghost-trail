@@ -12,15 +12,19 @@ from . import python_clients
 from .targets import _blocks, _PYTHON, _JS, _MAX_SOURCE
 
 
-# Only apply a continuation to a commented request, never to executable code.
+# Require a complete status or an explicit Exa retirement message.
+# A conditional 410 can describe an expired task on a working endpoint.
 _GONE = re.compile(
-    r"^[ \t]*(?://|#)[ \t]*[*':\x60 ]*"
-    r"(?:(?:answers?|returns?|responds? with|received|devuelve|responde con)[ \t]+"
-    r"[*':\x60 ]*(?:HTTP/?[\d.]*[ \t]+)?410\b(?![*\x60 ]*(?:requests?|bytes?|calls?)\b)"
-    r"|HTTP/?[\d.]*[ \t]+410\b)", re.I
+    r"[*':\x60 ]*(?:(?:answers?|returns?|responds? with|received|devuelve|responde con)"
+    r"[ \t]+[*':\x60 ]*(?:HTTP/?[\d.]*[ \t]+)?|HTTP/?[\d.]*[ \t]+)"
+    r"410[*\x60]*(?:[ \t]+Gone)?[.*!\x60]*"
+    r"(?:[ \t]+[-–—:][ \t]+(?:[\x60{ ]*[\x22']error[\x22']:[\x22' ]*)?"
+    r"(?:the )?Exa Research API (?:has been|is|was) retired"
+    r"(?: and is no longer available)?[.,\x22'}\x60]*)?", re.I
 )
 _WARNING = re.compile(
     r"^\s*[#>*_-]*\s*(?:(?:warning|note|aviso):\s*)?"
+    r"(?:(?:the |exa )?research api (?:is|was|has been) retired[.!][ \t]+)?"
     r"(?:(?:do not|don['’]t|never)\s+(?:use|send|run|call|copy)\s+"
     r"(?:this|the following)\s+(?:request|code|example|endpoint)"
     r"|(?:this\s+|(?:(?:the|exa)\s+)?research\s+)(?:endpoint|api|method|request)\s+"
@@ -66,9 +70,35 @@ def _js(blocks, compiler):
 def _warning_before(text, start):
     if not start:
         return False
-    # Ignore the fence itself and look only at the last nonblank line above it.
-    prefix = text[max(0, start - 400):start].rstrip("\n").rpartition("\n")[0]
-    return bool(_WARNING.search(prefix.rstrip().rsplit("\n", 1)[-1]))
+    # Only a self-contained paragraph can introduce the example. A wrapped
+    # condition such as "Unless configured,\ndon't run this example" cannot.
+    fence = text.rfind("\n", 0, start - 1)
+    if fence < 0:
+        return False
+    window = max(0, fence - 500)
+    prefix = text[window:fence].rstrip()
+    prior, sep, note = prefix.rpartition("\n")
+    if sep:
+        if prior.rsplit("\n", 1)[-1].strip():
+            return False
+    elif window:
+        return False
+    return bool(_WARNING.fullmatch(note))
+
+
+def _retired_response(text, pos):
+    begin = text.rfind("\n", 0, pos) + 1
+    leader = re.match(r"^[ \t]*(//|#(?!#))", text[begin:pos])
+    if not leader:
+        return False
+    end = text.find("\n", pos)
+    if end == -1:
+        return False
+    stop = text.find("\n", end + 1, end + 301)
+    if stop == -1 and len(text) > end + 300:
+        return False
+    line = text[end + 1:stop if stop >= 0 else None].strip()
+    return line.startswith(leader[1]) and bool(_GONE.fullmatch(line[len(leader[1]):].strip()))
 
 
 def _additional(text, examples, compiler):
@@ -105,11 +135,8 @@ def add_clients(text, hits, compiler):
         if i >= 0 and pos < examples[i][1] and examples[i][3]:
             hit.update(decision="history", cue="warning before example")
             continue
-        begin = text.rfind("\n", 0, pos) + 1
-        if re.match(r"^[ \t]*(?://|#(?!#))", text[begin:pos]):
-            end = text.find("\n", pos)
-            if end != -1 and _GONE.match(text[end + 1:end + 150]):
-                hit.update(decision="history", cue="retirement response")
+        if _retired_response(text, pos):
+            hit.update(decision="history", cue="retirement response")
     if any(h["decision"] == "review" for h in hits):
         return
     lines = [0] + [m.end() for m in re.finditer("\n", text)]

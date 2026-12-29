@@ -64,6 +64,28 @@ class Clients(unittest.TestCase):
                 doc = "\n".join([note, "", FENCE + language, code, FENCE])
                 self.assertEqual(inspect_document(doc)["status"], "review", doc)
 
+    def test_wrapped_condition_and_other_subjects(self):
+        for lead in ("Unless configured,\ndon't run this example.",
+                     "The previous header still works.\nThis method is deprecated.",
+                     "Use your own token and\nnever run this code."):
+            for lang, body in (("bash", "curl -X " + OLD), ("python", PY)):
+                doc = "\n".join([lead, "", FENCE + lang, body, FENCE])
+                self.assertEqual(inspect_document(doc)["status"], "review", doc)
+        warning = "The Research API was retired. Do not use this example:"
+        for lead in (warning, "Setup\n\n" + warning, "Setup\n \nNever use this example."):
+            doc = "\n".join([lead, "", FENCE + "sh", OLD, FENCE])
+            self.assertEqual(inspect_document(doc)["status"], "history")
+
+    def test_conditional_response_is_not_retirement(self):
+        for message in ("returns 410 if the task expired", "returns 410 results per page",
+                        "HTTP 410 was a bug, fixed", "returns 410 Gone for deleted tasks"):
+            doc = "# " + OLD + "\n# " + message
+            self.assertEqual(inspect_document(doc)["status"], "review", doc)
+        for message in ("returns HTTP 410 Gone.", "answers **410** — Exa Research API is retired.",
+                        'returns 410 — {"error":"The Exa Research API has been retired"}'):
+            doc = "// " + OLD + "\n// " + message
+            self.assertEqual(inspect_document(doc)["status"], "history", doc)
+
     def test_heading_followed_by_error_documentation(self):
         for second in ("# 410 Gone is returned for missing tasks", "# Returns HTTP 410"):
             doc = "## " + OLD + "\n" + second
