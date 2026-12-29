@@ -102,8 +102,13 @@ DEPRECATION = re.compile(
     r"^\W*(?:warning:\s*)?(?:(?:this|the)\s+)?(?:(?:endpoint|method|api|route|call)s?\s+)?"
     r"(?:(?:is|was|are|were|has been|have been)\s+)?(?:now\s+)?"
     r"(?P<cue>deprecated|retired)\b"
-    r"(?=(?:\s+(?:endpoint|method|api|route|call)s?)?\s*(?:$|[:.!()\]*–—-]|"
-    r"(?:in|on|since)\s+\d|" + VERBS + r"\b))", re.I
+    r"(?=(?:\s+(?:endpoint|method|api|route|call)s?)?\s*(?:$|[,;|:.!()\]*–—-]|"
+    r"(?:and|in|on|since|as of)\b|" + VERBS + r"\b))", re.I
+)
+# A relative path in parentheses can identify the API named in a warning.
+NAMED_NOTICE = re.compile(
+    r"\b(?:the|this)\s+(?P<cue>deprecated|retired)\s+(?:[\w.-]+\s+){0,4}"
+    r"(?:api|endpoint|method|route)\s*\(\s*[`'\"*]*$", re.I
 )
 # A comment on the line above a call, such as "# Do not use this."
 COMMENT = re.compile(r"\n[ \t]*(?:#|//)([^\n]*)\n[^\n]*$")
@@ -263,7 +268,8 @@ def inspect_document(text, *, rule=EXA, provider_context=False):
                 # Take the final closing parenthesis, unless a comment follows it.
                 tail = re.search(r"\)\s*;?\s*((?:#|//).*|[^)]*)$", right)
                 suffix = tail[1] if tail else ""
-            hist = DEPRECATION.search(left) or DEPRECATION.search(suffix)
+            hist = (DEPRECATION.search(left) or DEPRECATION.search(suffix)
+                    or NAMED_NOTICE.search(left))
         if call and comment and not hist:
             hist = (HISTORY.search(comment[1]) or DEPRECATION.search(comment[1])
                     or AVOID_THIS.search(comment[1]))
