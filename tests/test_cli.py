@@ -33,10 +33,28 @@ class CLI(unittest.TestCase):
             file = Path(directory) / "guide.md"
             file.write_text("POST https://api.example.org/v1/shipments")
             rule = Path(directory) / "rule.json"
-            rule.write_text('{"host":"api.example.org","path":"/v1/shipments"}')
-            code, report = run_cli("check", "--rule", str(rule), str(file))
-            self.assertEqual(code, 0)
-            self.assertEqual(json.loads(report)["status"], "review")
+            payload = '{"host":"api.example.org","path":"/v1/shipments"}'
+            for encoding in ("utf-8", "utf-8-sig"):
+                with self.subTest(encoding=encoding):
+                    rule.write_text(payload, encoding=encoding)
+                    code, report = run_cli("check", "--rule", str(rule), str(file))
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(report)["status"], "review")
+
+    def test_deeply_nested_rule_returns_one_error_line(self):
+        with TemporaryDirectory() as directory:
+            rule = Path(directory) / "rule.json"
+            file = Path(directory) / "guide.md"
+            file.write_text("example", encoding="utf-8")
+            for payload in ("[" * 4000, "[" * 1950 + "]" * 1950):
+                with self.subTest(length=len(payload)), redirect_stderr(io.StringIO()) as errors:
+                    rule.write_text(payload, encoding="utf-8")
+                    code, report = run_cli("check", "--rule", str(rule), str(file))
+                    self.assertEqual(code, 1)
+                    self.assertEqual(report, "")
+                    lines = errors.getvalue().splitlines()
+                    self.assertEqual(len(lines), 1)
+                    self.assertTrue(lines[0].startswith("Could not complete check."))
 
     def test_no_request_by_default(self):
         code, preview = run_cli("discover", "--provider", "slack", "--language", "es")
@@ -110,3 +128,32 @@ class CLI(unittest.TestCase):
         for data in [None, [], {"results": "invalid"}]:
             with self.assertRaises(ValueError):
                 review_results(data, "exa")
+
+    def test_fail_on_changes_only_the_exit_code(self):
+        url = "https://slack.com/api/files.upload"
+        warning = "Do not use POST " + url
+        with TemporaryDirectory() as directory:
+            guide = Path(directory) / "guide.md"
+            args = ("check", "--provider", "slack", str(guide))
+            for text, status, review, unclear in (
+                ("POST " + url, "review", 3, 3),
+                (url, "unclear", 0, 3),
+                (warning, "history", 0, 0),
+                ("POST " + url + "V2", "clear", 0, 0),
+                (warning + "\n\nPOST " + url, "review", 3, 3),
+            ):
+                with self.subTest(text=text):
+                    guide.write_text(text, encoding="utf8")
+                    code, report = run_cli(*args)
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(report)["status"], status)
+                    self.assertEqual(run_cli(*args, "--fail-on", "review"), (review, report))
+                    self.assertEqual(run_cli(*args, "--fail-on", "unclear"), (unclear, report))
+
+    def test_fail_on_distinguishes_check_and_argument_errors(self):
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            missing = str(Path(directory) / "missing.md")
+            self.assertEqual(run_cli("check", "--fail-on", "review", missing), (1, ""))
+            with self.assertRaises(SystemExit) as error:
+                run_cli("check", "--fail-on", "history", missing)
+            self.assertEqual(error.exception.code, 2)
