@@ -41,6 +41,8 @@ Replace `guide.md` with the path to your Exa guide or code sample.
 python3 -m ghost_trail check --provider exa guide.md
 ```
 
+To [stop a documentation build](docs/usage.md#stop-a-documentation-build) when a guide appears to recommend a retired call, add `--fail-on review`. The command still prints the JSON report and exits with code 3 for `review`. Use `--fail-on unclear` to stop on ambiguous findings as well.
+
 [Check each finding before editing a guide](docs/usage.md#review-changes-with-a-coding-agent)
 
 ## What if the code never mentions the URL?
