@@ -24,7 +24,7 @@ python3 -m ghost_trail check --provider slack guide.md
 
 ## Read the results
 
-A successful `check` exits with code 0 even when it finds a match. Read the JSON `status` for the document and inspect `matches` for individual findings.
+By default, `check` exits with code 0 after printing its JSON report, even when it finds a match. Read `status` for the document and inspect `matches` for individual findings.
 
 | Status | Meaning |
 | --- | --- |
@@ -34,6 +34,23 @@ A successful `check` exits with code 0 even when it finds a match. Read the JSON
 | `clear` | The checker found no supported match in the supplied text. |
 
 The local checker never runs the examples or contacts the endpoints in them. A guide can still contain outdated instructions when the result is `clear`. For instance, the checker can miss URLs built dynamically or assembled across files.
+
+## Stop a documentation build
+
+Use `--fail-on review` in a build step to stop when a guide appears to recommend a retired call. Try it with the included example.
+
+```sh
+python3 -m ghost_trail check --fail-on review --rule examples/sky/rule.json examples/sky/before.md
+```
+
+The example exits with code 3 because the instruction on line 6 needs review. Change `before.md` to `after.md` and run the command again. The migration warning on line 9 remains, and the command exits with code 0.
+
+| Option | Document statuses that cause exit code 3 |
+| --- | --- |
+| `--fail-on review` | `review` |
+| `--fail-on unclear` | `review` or `unclear` |
+
+Both options keep the JSON report unchanged and exit with code 0 for `history` and `clear`. Code 1 means the check could not run. Code 2 indicates invalid command-line arguments.
 
 ## Review changes with a coding agent
 
@@ -57,7 +74,7 @@ for match in report["matches"]:
 3 history Do not use POST
 ```
 
-Read the lines around each `review` finding. Confirm the intended behavior against the provider’s current documentation. Change only obsolete instructions, preserve accurate warnings and leave `unclear` cases for a maintainer. Run the check again and test the revised example separately. An exit code of 0 means the check ran successfully, even when it flagged a line.
+Read the lines around each `review` finding. Confirm the intended behavior against the provider’s current documentation. Change only obsolete instructions, preserve accurate warnings and leave `unclear` cases for a maintainer. Run the check again and test the revised example separately.
 
 ## Define a rule
 

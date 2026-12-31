@@ -9,6 +9,10 @@ from .discovery import discover, request_body
 from .rules import RULES, Rule, inspect_document
 
 
+FAIL_ON = {
+    "review": ("review",),
+    "unclear": ("review", "unclear"),
+}
 GUIDES = {
     "exa": "https://exa.ai/docs/agent/quickstart",
     "slack": "https://docs.slack.dev/messaging/working-with-files/",
@@ -59,6 +63,8 @@ def main():
     check.add_argument("file", type=Path)
     check.add_argument("--context", action="store_true",
                        help="Include relative paths and unbound SDK calls for a known provider.")
+    check.add_argument("--fail-on", choices=tuple(FAIL_ON),
+                       help="Exit 3 for review findings. Choose unclear to include ambiguous findings too.")
     search.add_argument("--language", default="en", choices=("en", "es"))
     search.add_argument("--mode", default="lite", choices=("lite", "auto"))
     search.add_argument("--live", action="store_true",
@@ -85,6 +91,8 @@ def main():
             opts = {"typescript": compiler} if compiler and args.live else {}
             result = run(args.provider, args.language, args.mode, **opts)
         print(json.dumps(result, indent=2, ensure_ascii=False))
+        if args.action == "check" and result["status"] in FAIL_ON.get(args.fail_on, ()):
+            return 3
         return 0
     except (ValueError, OSError) as error:
         print(f"Could not complete {args.action}. {error}", file=sys.stderr)
