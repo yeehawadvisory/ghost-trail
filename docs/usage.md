@@ -13,6 +13,53 @@ yeehaw-ghosttrail demo
 
 Once installed, `yeehaw-ghosttrail` works from any directory. It accepts the same arguments as `python3 -m ghost_trail`.
 
+## Built-in rules
+
+Run the offline demo with `python3 -m ghost_trail demo`. To check your own UTF-8 file, replace `guide.md` with its path and choose the relevant command.
+
+```sh
+python3 -m ghost_trail check --provider exa guide.md
+python3 -m ghost_trail check --provider slack guide.md
+```
+
+## Read the results
+
+A successful `check` exits with code 0 even when it finds a match. Read the JSON `status` for the document and inspect `matches` for individual findings.
+
+| Status | Meaning |
+| --- | --- |
+| `review` | The example appears to recommend a retired call. |
+| `history` | The text warns against the call or describes its retirement. |
+| `unclear` | The context is ambiguous. |
+| `clear` | The checker found no supported match in the supplied text. |
+| `unavailable` | A search result lacked a usable link or readable text. |
+
+The local checker never runs the examples or contacts the endpoints in them. A guide can still contain outdated instructions when the result is `clear`.
+
+## Review changes with a coding agent
+
+Run `check` on each changed file. A single guide can contain both an obsolete instruction and a useful warning. Read the `decision` on each match before proposing an edit.
+
+The following offline example shows the lines an agent should inspect. Run it from the repository root.
+
+```python
+from ghost_trail import EXA, inspect_document
+
+guide = '''POST https://api.exa.ai/research/v1
+
+Do not use POST https://api.exa.ai/research/v1'''
+report = inspect_document(guide, rule=EXA)
+for match in report["matches"]:
+    print(match["line"], match["decision"], match["cue"])
+```
+
+```text
+1 review POST
+3 history Do not use POST
+```
+
+Read the lines around each `review` finding. Confirm the intended behavior against the provider’s current documentation. Change only obsolete instructions, preserve accurate warnings and leave `unclear` cases for a maintainer. Run the check again and test the revised example separately. An exit code of 0 means the check ran successfully, even when it flagged a line.
+
 ## Define a rule
 
 The built-in rules cover [Exa Research](https://exa.ai/docs/reference/deprecations) and [Slack file uploads](https://docs.slack.dev/changelog/2024-04-a-better-way-to-upload-files-is-here-to-stay/). For another API, copy [rule.json](../examples/sky/rule.json). Use a lowercase hostname without a scheme or port and a path beginning with `/`. A trailing `/*` matches descendants.

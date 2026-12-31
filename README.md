@@ -1,10 +1,18 @@
-# Ghost Trail
+# Catch retired API calls before your coding agent copies them
 
-Ghost Trail flags lines in guides and code examples that still recommend retired API calls. It distinguishes instructions from migration warnings.
+Your tutorial worked when you published it. Months later, a coding agent can copy it word for word and spend tokens debugging a request the provider no longer accepts.
+
+[Exa’s March 2026 Python example](https://github.com/exa-labs/exa-py/blob/ffcab908c5d756ea4218d5fa637411b109f280e4/examples/research/simple_example.py) asks **“What is the capital of France?”**
+
+You expect **Paris**. With the original SDK and default settings, that call goes to [Exa’s retired Research API](https://exa.ai/docs/reference/deprecations#research). Exa now returns **`410 Gone`**.
+
+Searching the file for `/research` finds nothing. The SDK builds the URL. **Ghost Trail points you to the Python call that needs review.**
+
+[![Searching the original file for /research finds zero matches. Ghost Trail flags research.create on line 13 for review.](docs/images/line-13.svg)](https://github.com/exa-labs/exa-py/blob/ffcab908c5d756ea4218d5fa637411b109f280e4/examples/research/simple_example.py#L13-L16)
 
 ## Try it offline
 
-From the repository root, run the demo with Python 3.9 or later. No installation or API key is required.
+[Download Ghost Trail](https://github.com/yeehawadvisory/ghost-trail/archive/refs/heads/main.zip) and open the extracted folder in a terminal with Python 3.9 or later. The demo needs no installation or API key.
 
 ```sh
 python3 -m ghost_trail demo
@@ -17,39 +25,42 @@ clear    POST https://api.exa.ai/agent/runs
 Guide    https://exa.ai/docs/agent/quickstart
 ```
 
-## Check a guide
+## Check a guide with your coding agent
 
-Run either built-in rule on a local UTF-8 file. Replace `guide.md` with your file path.
+Replace `guide.md` with the path to your Exa guide or code sample.
 
 ```sh
 python3 -m ghost_trail check --provider exa guide.md
-python3 -m ghost_trail check --provider slack guide.md
 ```
 
-Read the JSON `status` and inspect the line numbers in `matches`. A successful check exits with code 0 even when it finds a match.
+Have your agent read each finding in context. The first two lines of the demo mention the same endpoint. **Fix the instruction and keep the warning.** Run the check again. A guide that keeps the warning can finish with `history`.
 
-| Status | Meaning |
-| --- | --- |
-| `review` | The example appears to recommend a retired call. |
-| `history` | The text warns against the call or describes its retirement. |
-| `unclear` | The context is ambiguous. |
-| `clear` | The checker found no supported match in the supplied text. |
+[See how to handle both results in one file](docs/usage.md#review-changes-with-a-coding-agent)
 
-A guide can still contain outdated instructions when the result is `clear`. Ghost Trail can miss calls built dynamically or spread across files. It never runs the examples or contacts the endpoints in them.
+## What should the reader get back?
 
-## Check your own API
+**[Walk through the Exa example](Exa.ipynb)** to see the same question rewritten for [Exa Answer](https://exa.ai/docs/reference/answer). Read the saved results on GitHub or open `Exa.ipynb` in Jupyter and choose **Run All**. The notebook checks the code as text, so it needs no Exa SDK or key.
 
-Compare two versions of a fictional guide using the same [rule](examples/sky/rule.json).
+A `clear` result means the checker found no supported match. It can miss calls spread across files. Before publishing, run the revised example separately and verify that it returns **Paris** with a source that backs it up.
+
+<details>
+<summary>Reproduce the finding in Exa’s original file</summary>
+
+On [line 13](https://github.com/exa-labs/exa-py/blob/ffcab908c5d756ea4218d5fa637411b109f280e4/examples/research/simple_example.py#L13-L16), `client.research.create(` starts the request. You can trace it through the [POST method](https://github.com/exa-labs/exa-py/blob/ffcab908c5d756ea4218d5fa637411b109f280e4/exa_py/research/sync_client.py#L140) to [`/research/v1`](https://github.com/exa-labs/exa-py/blob/ffcab908c5d756ea4218d5fa637411b109f280e4/exa_py/research/base.py#L24) in `exa-py` 2.10.2.
+
+Save [the March 2026 file](https://raw.githubusercontent.com/exa-labs/exa-py/ffcab908c5d756ea4218d5fa637411b109f280e4/examples/research/simple_example.py) as `simple_example.py` in the extracted Ghost Trail folder. Run the checker there.
 
 ```sh
-python3 -m ghost_trail check --rule examples/sky/rule.json examples/sky/before.md
-python3 -m ghost_trail check --rule examples/sky/rule.json examples/sky/after.md
+python3 -m ghost_trail check --provider exa simple_example.py
 ```
 
-[Before](examples/sky/before.md), line 6 recommends the retired URL (`review`). [After](examples/sky/after.md), line 9 mentions it only as a warning (`history`).
+The report contains one `review` finding on line 13 with the cue `research.create`. The shorter notebook excerpt puts that call on line 3.
 
-See the [usage guide](docs/usage.md) for installation, Python examples, optional TypeScript analysis, Exa Search and tests.
+</details>
 
-## License
+---
 
-[MIT](LICENSE) © 2026 Yeehaw Advisory LLC. Created by Federico Rubiano.
+[Check Slack file uploads](docs/usage.md#built-in-rules) · [Define a rule](docs/usage.md#define-a-rule) · [Usage guide](docs/usage.md) · [Report a missed call](https://github.com/yeehawadvisory/ghost-trail/issues/new) · [MIT](LICENSE)
+
+Created by Federico Rubiano · [Yeehaw Advisory LLC](https://github.com/yeehawadvisory)<br>
+Diagram colors from [PlumaPlot](https://github.com/yeehawadvisory/plumaplot) · Turquoise-browed Motmot (FP067)

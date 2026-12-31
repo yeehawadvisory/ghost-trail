@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 264" width="920" height="264" role="img" aria-labelledby="title desc">
+  <title id="title">The call on line 13</title>
+  <desc id="desc">Searching simple_example.py in exa-py 2.10.2 for /research finds zero matches. Ghost Trail returns one review finding for research.create on line 13.</desc>
+  <defs>
+    <path id="star" d="M0-15Q2-2 15 0Q2 2 0 15Q-2 2-15 0Q-2-2 0-15Z"/>
+    <pattern id="sky" width="133" height="61" patternUnits="userSpaceOnUse">
+      <path d="M8 9h1m39 36h2m48-23h1M127 46h1M93 37h1" stroke="#92DECC" stroke-opacity=".22" stroke-linecap="round"/>
+    </pattern>
+  </defs>
+  <path fill="#102131" d="M0 0H920V264H0Z"/>
+  <path fill="url(#sky)" d="M0 0H920V264H0Z"/>
+  <g fill="none" stroke="#92DECC" stroke-width="3.5" stroke-linecap="round">
+    <circle cx="48" cy="42" r="12"/><path d="M57 51L68 62"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <g font-size="28" fill="#92DECC">
+      <text x="92" y="55">/research</text>
+      <text x="877" y="55" text-anchor="end">0 matches</text>
+    </g>
+    <path stroke="#006D73" stroke-width="2" stroke-dasharray="3 9" d="M277 46H697"/>
+    <path fill="#044055" d="M0 88H920V168H0Z"/>
+    <path fill="#25C5BF" d="M0 88H6V168H0Z"/>
+    <path stroke="#006D73" stroke-width="2" d="M91 103V153"/>
+    <text x="49" y="139" text-anchor="middle" font-size="30" fill="#92DECC">13</text>
+    <text x="116" y="139" font-size="36" fill="#E8F3CE" xml:space="preserve">research = client.<tspan fill="#25C5BF" font-weight="bold">research.create</tspan>(</text>
+    <path d="M505 150H830" stroke="#25C5BF" stroke-width="2"/>
+    <g fill="none" stroke="#25C5BF" stroke-width="2">
+      <path d="M668 150Q600 210 351 216" stroke-dasharray="5 8"/>
+      <path d="M668 150Q600 210 351 216" opacity=".3"/>
+      <path d="M351 216H292"/>
+    </g>
+    <use href="#star" transform="translate(51 216) scale(1.36)" fill="#B3653C"/>
+    <use href="#star" x="51" y="216" fill="#E8F3CE"/>
+    <use href="#star" transform="translate(515 200) scale(.6)" fill="#92DECC"/>
+    <use href="#star" transform="translate(668 150) scale(.55)" fill="#E8F3CE"/>
+    <text x="91" y="226" font-weight="bold" font-size="29" fill="#E8F3CE">Ghost Trail</text>
+    <text x="877" y="226" text-anchor="end" font-size="29" fill="#92DECC">1 call to <tspan font-weight="bold" fill="#E8F3CE">review</tspan></text>
+  </g>
+</svg>
