@@ -1,12 +1,14 @@
-# Catch retired API calls before your coding agent copies them
+# Ghost Trail
 
-Your tutorial worked when you published it. Months later, a coding agent can copy it word for word and spend tokens debugging a request the provider no longer accepts.
+**Catch retired API calls before your coding agent copies them.**
 
-[Exa’s March 2026 Python example](https://github.com/exa-labs/exa-py/blob/ffcab908c5d756ea4218d5fa637411b109f280e4/examples/research/simple_example.py) asks **“What is the capital of France?”**
+[Exa’s March 2026 Python example](https://github.com/exa-labs/exa-py/blob/ffcab908c5d756ea4218d5fa637411b109f280e4/examples/research/simple_example.py) asks **“What is the capital of France?”** You expect **Paris**. If your tutorial still contains that example, your coding agent can spend tokens debugging a retired call.
 
-You expect **Paris**. With the original SDK and default settings, that call goes to [Exa’s retired Research API](https://exa.ai/docs/reference/deprecations#research). Exa now returns **`410 Gone`**.
+Exa [announced the retirement of its Research API](https://exa.ai/docs/changelog) on April 1, 2026. The example was still in [`exa-py` 2.16.0](https://github.com/exa-labs/exa-py/blob/v2.16.0/examples/research/simple_example.py#L13-L16). Exa [removed the file on July 8](https://github.com/exa-labs/exa-py/commit/3d0514bb6c5ef8d23d854511784657bb7929fad3).
 
-Searching the file for `/research` finds nothing. The SDK builds the URL. **Ghost Trail points you to the Python call that needs review.**
+With `exa-py` 2.10.2 and its default settings, the call goes to a retired endpoint that now returns [`410 Gone`](https://exa.ai/docs/reference/deprecations#research). [Version 2.26.0](https://github.com/exa-labs/exa-py/blob/v2.26.0/exa_py/research/base.py#L22-L68) rejects the call before sending a request.
+
+Searching the file for `/research` finds nothing. The SDK builds the URL. **Ghost Trail points you to the Python call on line 13.**
 
 [![Searching the original file for /research finds zero matches. Ghost Trail flags research.create on line 13 for review.](docs/images/line-13.svg)](https://github.com/exa-labs/exa-py/blob/ffcab908c5d756ea4218d5fa637411b109f280e4/examples/research/simple_example.py#L13-L16)
 
@@ -41,7 +43,7 @@ The first two lines of the demo mention the same endpoint. **Fix the instruction
 
 **[Walk through the Exa example](Exa.ipynb)** to see the same question rewritten for [Exa Answer](https://exa.ai/docs/reference/answer). Read the saved results on GitHub or open `Exa.ipynb` in Jupyter and choose **Run All**. The notebook checks the code as text, so it needs no Exa SDK or key.
 
-A `clear` result means the checker found no supported match. It can miss calls spread across files. Before publishing, run the revised example separately and verify that it returns **Paris** with a source that backs it up.
+A `clear` result means the checker found no supported match. It can miss calls built dynamically or spread across files. Before publishing, run the revised example separately and verify that it returns **Paris** with a source that backs it up.
 
 <details>
 <summary>Reproduce the finding in Exa’s original file</summary>

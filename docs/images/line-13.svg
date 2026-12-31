@@ -22,7 +22,7 @@
     <path fill="#25C5BF" d="M0 88H6V168H0Z"/>
     <path stroke="#006D73" stroke-width="2" d="M91 103V153"/>
     <text x="49" y="139" text-anchor="middle" font-size="30" fill="#92DECC">13</text>
-    <text x="116" y="139" font-size="36" fill="#E8F3CE" xml:space="preserve">research = client.<tspan fill="#25C5BF" font-weight="bold">research.create</tspan>(</text>
+    <text x="116" y="139" font-size="36" fill="#E8F3CE" textLength="735" lengthAdjust="spacingAndGlyphs" xml:space="preserve">research = client.<tspan fill="#25C5BF" font-weight="bold">research.create</tspan>(</text>
     <path d="M505 150H830" stroke="#25C5BF" stroke-width="2"/>
     <g fill="none" stroke="#25C5BF" stroke-width="2">
       <path d="M668 150Q600 210 351 216" stroke-dasharray="5 8"/>

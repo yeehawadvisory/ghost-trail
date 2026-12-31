@@ -32,9 +32,8 @@ A successful `check` exits with code 0 even when it finds a match. Read the JSON
 | `history` | The text warns against the call or describes its retirement. |
 | `unclear` | The context is ambiguous. |
 | `clear` | The checker found no supported match in the supplied text. |
-| `unavailable` | A search result lacked a usable link or readable text. |
 
-The local checker never runs the examples or contacts the endpoints in them. A guide can still contain outdated instructions when the result is `clear`.
+The local checker never runs the examples or contacts the endpoints in them. A guide can still contain outdated instructions when the result is `clear`. For instance, the checker can miss URLs built dynamically or assembled across files.
 
 ## Review changes with a coding agent
 
