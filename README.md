@@ -33,7 +33,7 @@ Replace `guide.md` with the path to your Exa guide or code sample.
 python3 -m ghost_trail check --provider exa guide.md
 ```
 
-Have your agent read each finding in context. The first two lines of the demo mention the same endpoint. **Fix the instruction and keep the warning.** Run the check again. A guide that keeps the warning can finish with `history`.
+The first two lines of the demo mention the same endpoint. **Fix the instruction and keep the warning.** In the [notebook](Exa.ipynb), a search for `/research/v1` still finds the warning after the edit. Ghost Trail marks it `history`, and no `review` findings remain.
 
 [See how to handle both results in one file](docs/usage.md#review-changes-with-a-coding-agent)
 
