@@ -33,10 +33,28 @@ class CLI(unittest.TestCase):
             file = Path(directory) / "guide.md"
             file.write_text("POST https://api.example.org/v1/shipments")
             rule = Path(directory) / "rule.json"
-            rule.write_text('{"host":"api.example.org","path":"/v1/shipments"}')
-            code, report = run_cli("check", "--rule", str(rule), str(file))
-            self.assertEqual(code, 0)
-            self.assertEqual(json.loads(report)["status"], "review")
+            payload = '{"host":"api.example.org","path":"/v1/shipments"}'
+            for encoding in ("utf-8", "utf-8-sig"):
+                with self.subTest(encoding=encoding):
+                    rule.write_text(payload, encoding=encoding)
+                    code, report = run_cli("check", "--rule", str(rule), str(file))
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(report)["status"], "review")
+
+    def test_deeply_nested_rule_returns_one_error_line(self):
+        with TemporaryDirectory() as directory:
+            rule = Path(directory) / "rule.json"
+            file = Path(directory) / "guide.md"
+            file.write_text("example", encoding="utf-8")
+            for payload in ("[" * 4000, "[" * 1950 + "]" * 1950):
+                with self.subTest(length=len(payload)), redirect_stderr(io.StringIO()) as errors:
+                    rule.write_text(payload, encoding="utf-8")
+                    code, report = run_cli("check", "--rule", str(rule), str(file))
+                    self.assertEqual(code, 1)
+                    self.assertEqual(report, "")
+                    lines = errors.getvalue().splitlines()
+                    self.assertEqual(len(lines), 1)
+                    self.assertTrue(lines[0].startswith("Could not complete check."))
 
     def test_no_request_by_default(self):
         code, preview = run_cli("discover", "--provider", "slack", "--language", "es")
