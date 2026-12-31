@@ -20,8 +20,8 @@
     <path stroke="#006D73" stroke-width="2" stroke-dasharray="3 9" d="M277 46H697"/>
     <path fill="#044055" d="M0 88H920V168H0Z"/>
     <path fill="#25C5BF" d="M0 88H6V168H0Z"/>
-    <text x="48" y="139" font-size="36" fill="#E8F3CE" xml:space="preserve">research = client.<tspan fill="#25C5BF" font-weight="bold">research.create</tspan>(</text>
-    <path d="M465 150H805" stroke="#25C5BF" stroke-width="2"/>
+    <text x="48" y="139" font-size="36" fill="#E8F3CE" textLength="735" lengthAdjust="spacingAndGlyphs" xml:space="preserve">research = client.<tspan fill="#25C5BF" font-weight="bold">research.create</tspan>(</text>
+    <path d="M437 150H761" stroke="#25C5BF" stroke-width="2"/>
     <g fill="none" stroke="#25C5BF" stroke-width="2">
       <path d="M668 150Q600 210 351 216" stroke-dasharray="5 8"/>
       <path d="M668 150Q600 210 351 216" opacity=".3"/>
