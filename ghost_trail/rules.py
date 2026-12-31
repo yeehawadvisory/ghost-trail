@@ -376,14 +376,20 @@ def _command_prefix(match):
     return command
 
 
+def _strip_url_punctuation(token):
+    return token.rstrip(".,);:]").removesuffix("**").rstrip(".,);:]")
+
+
 def _exact_boundary(match, tail):
-    """Recognize separators after the complete path, leaving literal URL data intact."""
+    """Recognize separators only after the entire configured path."""
+    # A bold span can start on an earlier line or beyond the local window.
+    # Strip punctuation from the suffix so a dot in the configured path survives.
+    if _strip_url_punctuation(tail) in ("", "/") or TRAILING_PROSE.fullmatch(tail):
+        return True
     start = match.start()
     before = match.string[max(0, start-110):start].split("\n")[-1]
     if before.endswith(('"', "'", "`")) or "?" in match[0] or "#" in match[0]:
         return False
-    if TRAILING_PROSE.fullmatch(tail):
-        return True
     tail = tail.removeprefix("/")
     # Emphasis can enclose a whole instruction, including a curl command.
     marker = tail.rstrip(".,);:!")
@@ -539,7 +545,7 @@ def _mentions(text, rule, context):
         token = re.split(r"[?#]", match.group(), maxsplit=1)[0]
         relative = token.startswith("/") and not token.startswith("//")
         if relative or rule.path.endswith("/*"):
-            token = token.rstrip(".,);:]").removesuffix("**").rstrip(".,);:]")
+            token = _strip_url_punctuation(token)
         if relative:
             if rule == EXA and re.fullmatch(r"/research/v[0-9]+(?:/tasks)?", token):
                 if exa_guidance.describes_use(match, route=True):

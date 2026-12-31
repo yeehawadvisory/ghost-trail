@@ -36,11 +36,32 @@ class ExactMarkup(unittest.TestCase):
                 self.assertEqual((hit["line"], hit["offset"]), (2, text.index(self.url)))
                 self.assertEqual(hit["path"], SLACK.path)
 
-    def test_emphasis_must_still_be_open(self):
-        for prefix in ("**Notes** POST ", "**Notes** curl ", "**Notes\nPOST ", "*POST "):
+    def test_sentence_endings(self):
+        for rule in (SLACK, Rule("api.example.org", "/v1/constellations")):
+            url = f"https://{rule.host}{rule.path}"
+            for prefix in ("Run curl -F file=@a.pdf ", "Send a POST request to "):
+                for quote in ("", "'", '"'):
+                    for ending in (".", ",", ":", "]", ")", ";", "**", "**."):
+                        with self.subTest(rule=rule, prefix=prefix, quote=quote, ending=ending):
+                            text = f"{prefix}{quote}{url}{ending}{quote}"
+                            result = inspect_document(text, rule=rule)
+                            self.assertEqual(result["status"], "review")
+                            self.assertEqual(result["matches"][0]["offset"], text.index(url))
+
+    def test_warning_ending_in_punctuation(self):
+        for template in ("Do not use curl {url}.", 'Do not use POST "{url},"',
+                         "**Avoid this example.\nDo not use POST {url}**"):
+            with self.subTest(template=template):
+                report = inspect_document(template.format(url=self.url), rule=SLACK)
+                self.assertEqual(report["status"], "history")
+
+    def test_distant_bold_markers(self):
+        for prefix in ("**Upload the report with\n", "**" + "For this report, " * 8, ""):
             with self.subTest(prefix=prefix):
-                text = f"{prefix}{self.url}**"
-                self.assertEqual(inspect_document(text, rule=SLACK)["status"], "clear")
+                text = f"{prefix}POST {self.url}**"
+                result = inspect_document(text, rule=SLACK)
+                self.assertEqual(result["status"], "review")
+                self.assertEqual(result["matches"][0]["offset"], text.index(self.url))
 
     def test_emphasized_warning(self):
         text = f"**Do not use POST {self.url}**"
@@ -70,7 +91,7 @@ class ExactMarkup(unittest.TestCase):
     def test_neighbors(self):
         for suffix in ("V2", "_external", "_v2", "~beta", ".v2", "/v2", "/{id}", "/*",
                        "_", "__", "~", "~~", "*v2", "!v2", "&v2", "[^1]/child", "_/next",
-                       "*", "**", "***", "/**", "&", "|v2", "//!", "!#anchor", "!/?type=test"):
+                       "*", "***", "&", "|v2", "//!", "!#anchor", "!/?type=test"):
             with self.subTest(suffix=suffix):
                 result = inspect_document("POST " + self.url + suffix, rule=SLACK)
                 self.assertEqual(result["status"], "clear")
@@ -86,11 +107,11 @@ class ExactMarkup(unittest.TestCase):
                 self.assertEqual(inspect_document(text, rule=SLACK)["status"], "clear")
 
     def test_curl_literal_suffixes(self):
-        for suffix in ("!", "!&", "/!", ".", "!#anchor", "!?", r"\&", r"\|jq", "\\", "[^1]"):
+        for suffix in ("!", "!&", "/!", "!#anchor", "!?", r"\&", r"\|jq", "\\", "[^1]"):
             with self.subTest(suffix=suffix):
                 text = f"curl -X POST {self.url}{suffix}"
                 self.assertEqual(inspect_document(text, rule=SLACK)["status"], "clear")
-        for suffix in ("&", "!", "|jq", "&nbsp;", ".", ")", "**", "で"):
+        for suffix in ("&", "!", "|jq", "&nbsp;", ".v2", "!v2"):
             with self.subTest(quoted=suffix):
                 text = f'curl -X POST "{self.url}{suffix}"'
                 self.assertEqual(inspect_document(text, rule=SLACK)["status"], "clear")
