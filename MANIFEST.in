@@ -1,3 +1,6 @@
 include tests/test_js_clients.cjs
 include examples/sky/rule.json examples/sky/before.md examples/sky/after.md
 include docs/usage.md
+include Exa.ipynb
+include docs/images/bridge.webp
+include docs/images/exa-method.svg
