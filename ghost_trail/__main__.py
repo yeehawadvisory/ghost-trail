@@ -41,7 +41,11 @@ def demo(provider):
 def read_rule(path):
     if path.stat().st_size > 4096:
         raise ValueError("A local rule must be at most 4096 bytes.")
-    value = json.loads(path.read_text(encoding="utf8"))
+    text = path.read_text(encoding="utf-8-sig")
+    try:
+        value = json.loads(text)
+    except RecursionError:
+        raise ValueError("The local rule JSON is nested too deeply.") from None
     if not isinstance(value, dict) or not {"host", "path"} <= value.keys() or (
         value.keys() - {"host", "path", "python_method", "rpc_method"}
     ):
