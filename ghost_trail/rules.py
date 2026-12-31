@@ -46,6 +46,7 @@ URL = r"""(?i:https?://|//)[^\s<>`'"「」『』《》〈〉【】“”‘’�
 DEFAULT_PORT = {"https:": ":443", "http:": ":80"}
 # Kana, Han or Hangul can immediately follow a URL in prose.
 TRAILING_PROSE = re.compile(r"[…—\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3][^/]*")
+OPEN_EMPHASIS = re.compile(r"(?<![\w*\\])(\*{1,3})(?![\s*])[^*]*$")
 RELATIVE = (r"(?<![\w./:-])/[A-Za-z0-9._~{}$*-]+(?:/[A-Za-z0-9._~{}$*-]+)*"
             r"""(?:/(?=$|[\s?#<>`'"\])」』》〉】”’。，、；：！？）]))?(?![\w/])""")
 SENTENCE_BREAK = re.compile(r"[\n。！？]|[.?!]\s+")
@@ -164,6 +165,8 @@ WORD = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;|&<>"'\\])+"""
 CURL = re.compile(
     r"\bcurl(?:[ \t]+-" + WORD + r"(?:[ \t]+(?!-)" + WORD + r")?)*[ \t]+(?:--url=)?[\"']?$", re.S
 )
+# A continued line may start another option or carry on spelling the URL.
+CURL_CONTINUATION = re.compile(r"\r?\n(?:$|\s|[|&;)]|-(?:[A-Za-z]|-[a-z][\w-]*)(?:\s|=|$))")
 # A URL after one of these options is a referrer, proxy or payload, not the request target.
 CURL_VALUE = re.compile(
     r"[ \t](?:-[aBfgGiIjJkLlMnNOpqRsSvZ0-9#]*[AbcdDeEFHKmoPQrtTuUwxXyYzC]"
@@ -364,6 +367,45 @@ def _slack_upload(match, clients, context):
             return "client.files_upload" if match["python"] else "api_call files.upload"
 
 
+def _command_prefix(match):
+    # Long headers can put the start of a curl command far from its URL.
+    start = match.start()
+    command = match.string[max(0, start-1000):start].replace("\\\n", " ")
+    if "###" in command or "<" in command:
+        command = CURL_PLACEHOLDER.sub("placeholder", command)
+    return command
+
+
+def _exact_boundary(match, tail):
+    """Recognize separators after the complete path, leaving literal URL data intact."""
+    start = match.start()
+    before = match.string[max(0, start-110):start].split("\n")[-1]
+    if before.endswith(('"', "'", "`")) or "?" in match[0] or "#" in match[0]:
+        return False
+    if TRAILING_PROSE.fullmatch(tail):
+        return True
+    tail = tail.removeprefix("/")
+    # Emphasis can enclose a whole instruction, including a curl command.
+    marker = tail.rstrip(".,);:!")
+    if marker in ("*", "**", "***"):
+        opening = OPEN_EMPHASIS.search(before)
+        return opening is not None and opening[1] == marker
+    if CURL.search(_command_prefix(match)):
+        # Unquoted shell operators end the argument. A bang is part of the path.
+        if tail == "\\":
+            return CURL_CONTINUATION.match(match.string, match.end()) is not None
+        return tail.startswith(("|", "&", ";", ")"))
+    if tail.startswith("]("):
+        return before.endswith("[") and tail.rstrip(".,;:!").endswith(")")
+    if marker in ("_", "__", "~~"):
+        return before.endswith(marker)
+    if marker == "}":
+        return before.endswith("{")
+    return (marker in ("", "]") or tail.startswith("&nbsp;")
+            or (tail.startswith("|") and "|" in before)
+            or re.fullmatch(r"\[\^[\w-]+\]", marker) is not None)
+
+
 def _mentions(text, rule, context):
     patterns = [URL]
     constructors = set()
@@ -494,9 +536,11 @@ def _mentions(text, rule, context):
         if match.lastgroup == "rpc":
             yield match, rule.path, "api_call " + rule.rpc_method
             continue
-        token = re.split(r"[?#]", match.group(), maxsplit=1)[0].rstrip(".,);:]")
-        token = token.removesuffix("**").rstrip(".,);:]")
-        if token.startswith("/") and not token.startswith("//"):
+        token = re.split(r"[?#]", match.group(), maxsplit=1)[0]
+        relative = token.startswith("/") and not token.startswith("//")
+        if relative or rule.path.endswith("/*"):
+            token = token.rstrip(".,);:]").removesuffix("**").rstrip(".,);:]")
+        if relative:
             if rule == EXA and re.fullmatch(r"/research/v[0-9]+(?:/tasks)?", token):
                 if exa_guidance.describes_use(match, route=True):
                     yield match, token, "Exa request description"
@@ -513,7 +557,7 @@ def _mentions(text, rule, context):
             path = "/" + suffix
             # Only split after an exact endpoint, never inside a host or a child path.
             if (not rule.path.endswith("/*") and path.startswith(rule.path)
-                    and TRAILING_PROSE.fullmatch(path, len(rule.path))):
+                    and not rule.matches_path(path) and _exact_boundary(match, path[len(rule.path):])):
                 path = rule.path
         if rule.matches_path(path):
             yield match, _public_path(rule, path), None
@@ -689,10 +733,7 @@ def inspect_document(text, *, rule=EXA, provider_context=False, typescript=None)
                 left = left[:route.start()]
         if not verb and provider_context:
             verb = TABLE_VERB.search(left)
-        # Long headers can put the start of a curl command far from its URL.
-        command = text[max(0, match.start()-1000):match.start()].replace("\\\n", " ")
-        if "###" in command or "<" in command:
-            command = CURL_PLACEHOLDER.sub("placeholder", command)
+        command = _command_prefix(match)
         call = CURL.search(command)
         assigned_warning = None
         name = "curl"
@@ -742,6 +783,9 @@ def inspect_document(text, *, rule=EXA, provider_context=False, typescript=None)
         if sdk_call and rule in (EXA, SLACK):
             # A file title or research query can contain retirement words.
             right = suffix
+        if not sdk and not call and not rule.path.endswith("/*"):
+            # A wrapper can separate a warning from the URL.
+            left = re.sub(r"(?<=\s)(?:_{1,2}|~~|\[|\{)$", "", left)
         hist = (assigned_warning or WARNING.search(left) or HISTORY.search(left) or HISTORY.search(right)
                 or REMOVED_AFTER.search(right) or label)
         if not hist:
@@ -767,7 +811,7 @@ def inspect_document(text, *, rule=EXA, provider_context=False, typescript=None)
             migration = sdk and rule == SLACK and SLACK_MIGRATION.search(section)
             if banner or migration or (heading and heading.search(section)):
                 decision, cue = "unclear", "deprecation notice and example"
-            elif match.group().rstrip(".,);:]").endswith("/*"):
+            elif rule.path.endswith("/*") and match.group().rstrip(".,);:]").endswith("/*"):
                 decision, cue = "unclear", "wildcard"
             else:
                 decision = "review"
